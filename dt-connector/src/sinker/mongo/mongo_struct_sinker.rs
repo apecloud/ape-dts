@@ -1,9 +1,9 @@
 use std::{cmp, collections::HashMap};
 
-use anyhow::Context;
 use async_trait::async_trait;
 use dt_common::{
     config::config_enums::ConflictPolicyEnum,
+    filter::DtFilter,
     log_error, log_info,
     meta::{
         mongo::mongo_shard::{list_shard_collections, MongoShardCollection},
@@ -17,7 +17,6 @@ use dt_common::{
             structure::structure_type::StructureType,
         },
     },
-    rdb_filter::RdbFilter,
     utils::limit_queue::LimitedQueue,
 };
 use mongodb::{bson::doc, Client};
@@ -29,7 +28,7 @@ use crate::{sinker::base_sinker::BaseSinker, Sinker};
 pub struct MongoStructSinker {
     pub mongo_client: Client,
     pub conflict_policy: ConflictPolicyEnum,
-    pub filter: RdbFilter,
+    pub filter: DtFilter,
     pub base_sinker: BaseSinker,
     pub target_shard_collections: HashMap<String, MongoShardCollection>,
     pub is_target_mongos: bool,
@@ -160,19 +159,17 @@ impl MongoStructSinker {
         }
 
         let shard_collection = &statement.shard_collection;
+        let ns = shard_collection.get_ns();
         if !self.is_target_mongos {
-            log_info!(
-                "mongo target is not mongos, skip shard key for {}",
-                shard_collection.ns
-            );
+            log_info!("mongo target is not mongos, skip shard key for {}", ns);
             return Ok(());
         }
 
-        if let Some(existing) = self.target_shard_collections.get(&shard_collection.ns) {
+        if let Some(existing) = self.target_shard_collections.get(&ns) {
             if existing.key != shard_collection.key || existing.unique != shard_collection.unique {
                 anyhow::bail!(
                     "mongo target collection [{}] shard key mismatch, source key: {:?}, source unique: {}, target key: {:?}, target unique: {}",
-                    shard_collection.ns,
+                    ns,
                     shard_collection.key,
                     shard_collection.unique,
                     existing.key,
@@ -182,21 +179,17 @@ impl MongoStructSinker {
             return Ok(());
         }
 
-        let (db, _) = shard_collection
-            .ns
-            .split_once('.')
-            .context("mongo shard collection namespace missing db")?;
         self.mongo_client
             .database("admin")
-            .run_command(doc! { "enableSharding": db })
+            .run_command(doc! { "enableSharding": &shard_collection.database_name })
             .await?;
 
         let command = doc! {
-            "shardCollection": shard_collection.ns.clone(),
+            "shardCollection": &ns,
             "key": shard_collection.key.clone(),
             "unique": shard_collection.unique,
         };
-        log_info!("mongo shard collection begin: {}", shard_collection.ns);
+        log_info!("mongo shard collection begin: {}", ns);
         self.mongo_client
             .database("admin")
             .run_command(command)

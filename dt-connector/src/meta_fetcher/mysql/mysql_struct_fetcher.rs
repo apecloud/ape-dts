@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::bail;
+use dt_common::rid;
 use dt_common::{
     config::config_enums::DbType,
     error::DtError,
@@ -23,16 +24,17 @@ use dt_common::{
             },
         },
     },
-    rdb_filter::RdbFilter,
     utils::sql_util::SqlUtil,
 };
 use futures::TryStreamExt;
 use sqlx::{mysql::MySqlRow, MySql, Pool, Row};
 
+use crate::rdb_struct_filter::RdbStructFilter;
+
 pub struct MysqlStructFetcher {
     pub conn_pool: Pool<MySql>,
     pub dbs: HashSet<String>,
-    pub filter: Option<RdbFilter>,
+    pub filter: RdbStructFilter,
     pub meta_manager: MysqlMetaManager,
     pub allow_missing_databases: bool,
 }
@@ -190,7 +192,7 @@ impl MysqlStructFetcher {
                 Self::get_str_with_null(&row, "TABLE_NAME")?,
             );
 
-            if self.filter_tb(&db, &tb) {
+            if self.filter_tb(&db, &tb)? {
                 continue;
             }
 
@@ -337,16 +339,9 @@ impl MysqlStructFetcher {
             return Ok(results);
         };
 
+        // SELECT * includes EXPRESSION where supported without referencing it on MySQL 5.7.
         let sql = format!(
-            "SELECT TABLE_SCHEMA,
-                TABLE_NAME,
-                NON_UNIQUE,
-                INDEX_NAME,
-                SEQ_IN_INDEX,
-                COLUMN_NAME,
-                SUB_PART,
-                INDEX_TYPE,
-                COMMENT
+            "SELECT *
             FROM information_schema.statistics
             WHERE INDEX_NAME != '{}' AND {}
             ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX",
@@ -376,6 +371,14 @@ impl MysqlStructFetcher {
             };
             let column = IndexColumn {
                 column_name: Self::get_str_with_null(&row, "COLUMN_NAME")?,
+                expression: match row.try_column("EXPRESSION") {
+                    Ok(_) => match SqlUtil::try_get_mysql_optional_string(&row, "EXPRESSION")? {
+                        Some(expression) => Some(self.unescape(expression).await?),
+                        None => None,
+                    },
+                    Err(sqlx::Error::ColumnNotFound(_)) => None,
+                    Err(error) => return Err(error.into()),
+                },
                 seq_in_index,
                 prefix_length: sub_part,
             };
@@ -401,7 +404,7 @@ impl MysqlStructFetcher {
         }
 
         for ((db, tb, _index_name), index) in index_map {
-            self.push_to_results(&mut results, &db, &tb, index);
+            self.push_to_results(&mut results, &db, &tb, index)?;
         }
 
         Ok(results)
@@ -470,7 +473,7 @@ impl MysqlStructFetcher {
                 constraint_type: ConstraintType::Check,
                 definition,
             };
-            self.push_to_results(&mut results, &database_name, &table_name, constraint);
+            self.push_to_results(&mut results, &database_name, &table_name, constraint)?;
         }
 
         Ok(results)
@@ -543,7 +546,7 @@ impl MysqlStructFetcher {
                 constraint_type: ConstraintType::Foreign,
                 definition,
             };
-            self.push_to_results(&mut results, &database_name, &table_name, constraint);
+            self.push_to_results(&mut results, &database_name, &table_name, constraint)?;
         }
         Ok(results)
     }
@@ -563,14 +566,11 @@ impl MysqlStructFetcher {
         Ok(SqlUtil::try_get_mysql_optional_string(row, col_name)?.unwrap_or_default())
     }
 
-    fn filter_tb(&mut self, db: &str, tb: &str) -> bool {
+    fn filter_tb(&mut self, db: &str, tb: &str) -> anyhow::Result<bool> {
         if !self.dbs.contains(db) {
-            return true;
+            return Ok(true);
         }
-        if let Some(filter) = &mut self.filter {
-            return filter.filter_tb(db, tb);
-        }
-        false
+        self.filter.filter(rid!(db, tb))
     }
 
     fn get_index_kind(non_unique: i32, index_type: &IndexType) -> IndexKind {
@@ -624,9 +624,9 @@ impl MysqlStructFetcher {
         table_schema: &str,
         table_name: &str,
         item: T,
-    ) {
-        if self.filter_tb(table_schema, table_name) {
-            return;
+    ) -> anyhow::Result<()> {
+        if self.filter_tb(table_schema, table_name)? {
+            return Ok(());
         }
 
         let key = (table_schema.into(), table_name.into());
@@ -635,6 +635,7 @@ impl MysqlStructFetcher {
         } else {
             results.insert(key, vec![item]);
         }
+        Ok(())
     }
 
     fn get_result<T>(

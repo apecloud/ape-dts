@@ -3,12 +3,12 @@ use std::collections::HashSet;
 use async_trait::async_trait;
 use dt_common::{
     config::task_config::DEFAULT_DB_BATCH_SIZE,
+    filter::DtFilter,
     log_info, log_warn,
     meta::struct_meta::{
         statement::struct_statement::StructStatement, struct_data::StructData,
         structure::structure_type::StructureType,
     },
-    rdb_filter::RdbFilter,
 };
 use mongodb::Client;
 
@@ -23,7 +23,7 @@ pub struct MongoStructExtractor {
     pub extract_state: ExtractState,
     pub mongo_client: Client,
     pub dbs: Vec<String>,
-    pub filter: RdbFilter,
+    pub filter: DtFilter,
     pub db_batch_size: usize,
 }
 
@@ -60,14 +60,19 @@ impl MongoStructExtractor {
         };
 
         if !self.filter.filter_structure(&StructureType::Collection) {
-            for statement in fetcher.get_create_collection_statements().await? {
+            for statement in fetcher
+                .get_create_collection_statements(
+                    !self.filter.filter_structure(&StructureType::Index),
+                )
+                .await?
+            {
                 self.push_dt_data(StructStatement::MongoCreateCollection(statement))
                     .await?;
             }
         }
 
         if !self.filter.filter_structure(&StructureType::ShardKey) {
-            for statement in fetcher.get_shard_key_statements().await? {
+            for statement in fetcher.get_shard_key_statements(None).await? {
                 self.push_dt_data(StructStatement::MongoShardKey(statement))
                     .await?;
             }
@@ -76,10 +81,20 @@ impl MongoStructExtractor {
     }
 
     pub async fn push_dt_data(&mut self, statement: StructStatement) -> anyhow::Result<()> {
+        let (schema, tb) = match &statement {
+            StructStatement::MongoCreateCollection(stmt) => {
+                (stmt.database_name.as_str(), stmt.collection_name.as_str())
+            }
+            StructStatement::MongoShardKey(stmt) => (
+                stmt.shard_collection.database_name.as_str(),
+                stmt.shard_collection.collection_name.as_str(),
+            ),
+            _ => ("", ""),
+        };
         let struct_data = StructData {
             db: String::new(),
-            schema: String::new(),
-            tb: String::new(),
+            schema: schema.to_string(),
+            tb: tb.to_string(),
             statement,
         };
         self.base_extractor

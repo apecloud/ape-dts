@@ -17,6 +17,7 @@ use crate::{
         rdb_tb_meta::{RdbTbMeta, SortDirection},
         row_data::RowData,
     },
+    resource::RID,
     utils::sql_util::SqlUtil,
 };
 
@@ -24,7 +25,6 @@ const DATABASES_SQL: &str = r#"
 SELECT name AS database_name
 FROM sys.databases
 WHERE state_desc = 'ONLINE'
-  AND HAS_DBACCESS(name) = 1
 ORDER BY name
 "#;
 
@@ -275,7 +275,7 @@ impl MssqlMetaManager {
     }
 
     pub fn invalidate_cache_by_ddl_data(&mut self, ddl_data: &DdlData) {
-        let (db, schema, tb) = ddl_data.get_db_schema_tb();
+        let [db, schema, tb] = ddl_data.get_id::<RID>().into_left();
         self.invalidate_cache(&db, &schema, &tb);
     }
 

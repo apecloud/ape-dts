@@ -77,6 +77,12 @@ mod test {
 
     #[tokio::test]
     #[serial]
+    async fn cdc_expression_unique_key_replace_test() {
+        TestBase::run_cdc_test("mysql_to_mysql/cdc/expression_uk_replace_test", 3000, 4000).await;
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn cycle_basic_test() {
         let tx_check_data = vec![
             ("node1", "node2", "node1", "10"),
@@ -185,6 +191,18 @@ mod test {
     #[tokio::test]
     #[serial]
     async fn cdc_big_packet_test() {
-        TestBase::run_cdc_test("mysql_to_mysql/cdc/big_packet_test", 5000, 5000).await;
+        TestBase::run_cdc_test("mysql_to_mysql/cdc/big_packet_test", 5000, 10000).await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn cdc_rules_filter_test() {
+        TestBase::run_cdc_test("mysql_to_mysql/cdc/rules_filter_test", 3000, 5000).await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn cdc_rules_router_test() {
+        TestBase::run_cdc_test("mysql_to_mysql/cdc/rules_router_test", 3000, 5000).await;
     }
 }

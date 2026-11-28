@@ -43,8 +43,9 @@ See [pipeline monitoring](monitor.md#pipeline) for the format and no-sample beha
   monitors, then calculate min/max/average over the seconds containing samples.
   Sinker RPS/BPS use `RecordsPerQuery`/`DataBytes`. Sinker RT uses retained
   `RtPerQuery` samples: average is total duration divided by count, and extrema
-  are recorded sample durations. Kafka records a batch duration and message
-  count, so its extrema are batch extrema, not individual message latencies.
+  are recorded sample durations. Each Kafka `send_all` call contributes one
+  batch elapsed time to all three RT metrics. Per-message throughput continues
+  to use the message count.
 - Snapshot global window logs use the same weighted sample and aligned per-second
   aggregation. Completed (tombstoned) monitors are excluded from both windowed
   aggregates and task metrics; their cumulative no-window counters are settled

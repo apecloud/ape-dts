@@ -13,10 +13,10 @@ For configuration changes between releases, see [Config changelog](/docs/en/conf
 | url                  | database URL; credentials may be included in the URL or configured separately                                          | `mysql://127.0.0.1:3307`                                                                             | empty                                                                                                            |
 | username             | database connection username                                                                                           | root                                                                                                 | empty                                                                                                            |
 | password             | database connection password                                                                                           | password                                                                                             | empty                                                                                                            |
-| ssl_mode             | MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS mode: `disable`, `require`, `verify_ca`, `verify_full`. | verify_ca                                                                                            | not set                                                                                                          |
-| ssl_ca_path          | CA certificate path used by MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS verification                                                     | /etc/ssl/certs/ca.pem                                                                                | empty                                                                                                            |
-| ssl_client_cert_path | Client certificate PEM path (MongoDB: combined certificate/private key PEM); unsupported by MSSQL | /etc/ssl/client.crt | empty |
-| ssl_client_key_path | Client private key PEM path; empty uses `ssl_client_cert_path` as a combined PEM; MongoDB requires the combined file | /etc/ssl/client.key | empty |
+| ssl_mode             | MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS mode: `disable`, `require`, `verify_ca`, `verify_full`.                       | verify_ca                                                                                            | not set                                                                                                          |
+| ssl_ca_path          | CA certificate path used by MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS verification                                      | /etc/ssl/certs/ca.pem                                                                                | empty                                                                                                            |
+| ssl_client_cert_path | Client certificate PEM path (MongoDB: combined certificate/private key PEM); unsupported by MSSQL                      | /etc/ssl/client.crt                                                                                  | empty                                                                                                            |
+| ssl_client_key_path  | Client private key PEM path; empty uses `ssl_client_cert_path` as a combined PEM; MongoDB requires the combined file   | /etc/ssl/client.key                                                                                  | empty                                                                                                            |
 | max_connections      | maximum source connection pool size                                                                                    | 10                                                                                                   | 10                                                                                                               |
 | batch_size           | number of rows extracted per batch; if using chunk splitting, this is also the target chunk size for the source        | 10000                                                                                                | `[pipeline].buffer_size / effective snapshot parallel_size`. If set to 0, uses `[pipeline].buffer_size` directly |
 | max_rps              | optional source-side rate limit in records per second; `0` disables the limit                                          | 1000                                                                                                 | 0                                                                                                                |
@@ -78,14 +78,14 @@ task SSL settings override URL, ADO.NET and JDBC encryption/trust settings.
 This matrix describes the five engines covered by these TLS settings on this branch.
 The driver-specific limits for `verify_ca` are described above.
 
-| Engine | ssl_mode | struct | snapshot | CDC | checker |
-| --- | --- | --- | --- | --- | --- |
-| MySQL | `disable`, `require` | Yes | Yes | Yes | Yes |
-| MySQL | `verify_ca`, `verify_full` | Yes | Yes | No (binlog driver limitation) | Yes |
-| PostgreSQL | `disable`, `require`, `verify_ca`, `verify_full` | Yes | Yes | Yes | Yes |
-| MSSQL | `disable`, `require`, `verify_ca`, `verify_full` | No | Yes | No | No |
-| Redis | `disable`, `require`, `verify_ca`, `verify_full` | No | Yes | Yes (including snapshot-and-CDC) | No |
-| MongoDB | `disable`, `require`, `verify_ca`, `verify_full` | Yes | Yes | Yes | Yes |
+| Engine     | ssl_mode                                         | struct | snapshot | CDC                              | checker        |
+| ---------- | ------------------------------------------------ | ------ | -------- | -------------------------------- | -------------- |
+| MySQL      | `disable`, `require`                             | Yes    | Yes      | Yes                              | Yes            |
+| MySQL      | `verify_ca`, `verify_full`                       | Yes    | Yes      | No (binlog driver limitation)    | Yes            |
+| PostgreSQL | `disable`, `require`, `verify_ca`, `verify_full` | Yes    | Yes      | Yes                              | Yes            |
+| MSSQL      | `disable`, `require`, `verify_ca`, `verify_full` | Yes    | Yes      | No                               | Structure only |
+| Redis      | `disable`, `require`, `verify_ca`, `verify_full` | No     | Yes      | Yes (including snapshot-and-CDC) | No             |
+| MongoDB    | `disable`, `require`, `verify_ca`, `verify_full` | Yes    | Yes      | Yes                              | Yes            |
 
 TLS tests and fixtures share `dt-tests/tests/tls/`, with sibling engine/topology/version
 directories (for example, `mongo_shard` and `redis_cluster_6_2`). Each directory groups
@@ -151,10 +151,10 @@ MSSQL does not support TLS client certificates.
 | url                            | database URL; credentials may be included in the URL or configured separately                                                  | `mysql://127.0.0.1:3307` | empty                                                                   |
 | username                       | database connection username                                                                                                   | root                     | empty                                                                   |
 | password                       | database connection password                                                                                                   | password                 | empty                                                                   |
-| ssl_mode                       | MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS mode: `disable`, `require`, `verify_ca`, `verify_full`. | verify_ca                | not set                                                                 |
-| ssl_ca_path                    | CA certificate path used by MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS verification                                                            | /etc/ssl/certs/ca.pem    | empty                                                                   |
-| ssl_client_cert_path | Client certificate PEM path (MongoDB: combined certificate/private key PEM); unsupported by MSSQL | /etc/ssl/client.crt | empty |
-| ssl_client_key_path | Client private key PEM path; empty uses `ssl_client_cert_path` as a combined PEM; MongoDB requires the combined file | /etc/ssl/client.key | empty |
+| ssl_mode                       | MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS mode: `disable`, `require`, `verify_ca`, `verify_full`.                               | verify_ca                | not set                                                                 |
+| ssl_ca_path                    | CA certificate path used by MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS verification                                              | /etc/ssl/certs/ca.pem    | empty                                                                   |
+| ssl_client_cert_path           | Client certificate PEM path (MongoDB: combined certificate/private key PEM); unsupported by MSSQL                              | /etc/ssl/client.crt      | empty                                                                   |
+| ssl_client_key_path            | Client private key PEM path; empty uses `ssl_client_cert_path` as a combined PEM; MongoDB requires the combined file           | /etc/ssl/client.key      | empty                                                                   |
 | max_connections                | maximum target connection pool size                                                                                            | 10                       | 10                                                                      |
 | batch_size                     | records written per batch; must be greater than `0`                                                                            | 200                      | 200                                                                     |
 | max_rps                        | optional target-side rate limit in records per second; `0` disables the limit                                                  | 1000                     | 0                                                                       |
@@ -201,14 +201,14 @@ Common row/structure comparison settings. The section is used in these modes:
   `[checker_cdc].is_enabled=true`. Checking runs asynchronously after sink through the CDC
   checker queue.
 
-| Config                | Description                                      | Example | Default                        |
-| --------------------- | ------------------------------------------------ | ------- | ------------------------------ |
-| batch_size            | maximum rows processed by one checker query      | 200     | 200                            |
-| sample_percent        | percentage sampled for snapshot/CDC checks       | 25      | empty (check every row/change) |
-| recheck_count         | number of retries for a temporary inconsistency  | 4       | 0                              |
-| recheck_interval_secs | interval between retries, in seconds             | 5       | 0                              |
-| recheck_queue_size    | maximum pending rows in the retry buffer         | 10000   | 10000                          |
-| recheck_queue_memory_mb | retry-buffer memory limit in MiB               | 256     | 256                            |
+| Config                  | Description                                     | Example | Default                        |
+| ----------------------- | ----------------------------------------------- | ------- | ------------------------------ |
+| batch_size              | maximum rows processed by one checker query     | 200     | 200                            |
+| sample_percent          | percentage sampled for snapshot/CDC checks      | 25      | empty (check every row/change) |
+| recheck_count           | number of retries for a temporary inconsistency | 4       | 0                              |
+| recheck_interval_secs   | interval between retries, in seconds            | 5       | 0                              |
+| recheck_queue_size      | maximum pending rows in the retry buffer        | 10000   | 10000                          |
+| recheck_queue_memory_mb | retry-buffer memory limit in MiB                | 256     | 256                            |
 
 Notes:
 
@@ -217,8 +217,8 @@ Notes:
   Standalone snapshot applies sampling during extraction. Inline snapshot/CDC writes every
   row/change and applies deterministic key-hash sampling before target fetch.
 - Standalone snapshot check supports MySQL, PostgreSQL, and MongoDB targets. Standalone struct check
-  supports MySQL and PostgreSQL.
-- Inline snapshot check supports MySQL, PostgreSQL, and MongoDB write targets.
+  supports MySQL, PostgreSQL, and MongoDB.
+- Inline snapshot check supports MySQL, PostgreSQL and MongoDB write targets.
 - `recheck_count` and `recheck_interval_secs` are not used by inline CDC reconciliation.
 - When either retry-buffer limit is reached, the checker does not drop the result; newly found
   inconsistencies skip retry and are finalized immediately.
@@ -253,23 +253,23 @@ recheck_queue_memory_mb=256
 Check-result output configuration. If this section is omitted, results are written as local logs
 under `runtime.log_dir/check`.
 
-| Config               | Description                                                         | Example       | Default |
-| -------------------- | ------------------------------------------------------------------- | ------------- | ------- |
-| output_type          | result destination: `logs` or `s3`                              | logs          | logs    |
-| output_full_row      | include complete source/target rows in difference logs              | false         | false   |
-| output_revise_sql    | generate repair statements in `sql.log`                           | true          | false   |
-| revise_match_full_row| use the complete row in generated repair predicates                 | false         | false   |
-| check_log_dir        | local check-log directory                                           | /tmp/check    | empty (use `runtime.log_dir/check`) |
-| check_log_file_size  | per-file size limit for `diff.log`, `miss.log`, and `sql.log` | 100mb         | 100mb   |
-| check_log_max_rows   | maximum rows in `diff.log`/`miss.log`                            | 1000          | 1000    |
-| s3_bucket            | S3 bucket; required for `output_type=s3`                           | my-bucket     | -       |
-| s3_access_key_id     | S3 access key                                                       | AKIA...       | empty   |
-| s3_secret_access_key | S3 secret key                                                       | ****          | empty   |
-| s3_region            | S3 region                                                           | us-east-1     | empty   |
-| s3_endpoint          | custom S3 endpoint                                                   | https://...   | empty   |
-| s3_root_dir          | local/mounted root used by the S3 helper                            | /tmp/check    | empty   |
-| s3_root_url          | root URL used by the S3 helper                                      | s3://bucket   | empty   |
-| s3_key_prefix        | key prefix for uploaded check logs                                  | task1/check   | empty   |
+| Config                | Description                                                   | Example     | Default                             |
+| --------------------- | ------------------------------------------------------------- | ----------- | ----------------------------------- |
+| output_type           | result destination: `logs` or `s3`                            | logs        | logs                                |
+| output_full_row       | include complete source/target rows in difference logs        | false       | false                               |
+| output_revise_sql     | generate repair statements in `sql.log`                       | true        | false                               |
+| revise_match_full_row | use the complete row in generated repair predicates           | false       | false                               |
+| check_log_dir         | local check-log directory                                     | /tmp/check  | empty (use `runtime.log_dir/check`) |
+| check_log_file_size   | per-file size limit for `diff.log`, `miss.log`, and `sql.log` | 100mb       | 100mb                               |
+| check_log_max_rows    | maximum rows in `diff.log`/`miss.log`                         | 1000        | 1000                                |
+| s3_bucket             | S3 bucket; required for `output_type=s3`                      | my-bucket   | -                                   |
+| s3_access_key_id      | S3 access key                                                 | AKIA...     | empty                               |
+| s3_secret_access_key  | S3 secret key                                                 | \*\*\*\*    | empty                               |
+| s3_region             | S3 region                                                     | us-east-1   | empty                               |
+| s3_endpoint           | custom S3 endpoint                                            | https://... | empty                               |
+| s3_root_dir           | local/mounted root used by the S3 helper                      | /tmp/check  | empty                               |
+| s3_root_url           | root URL used by the S3 helper                                | s3://bucket | empty                               |
+| s3_key_prefix         | key prefix for uploaded check logs                            | task1/check | empty                               |
 
 `output_type=s3` is supported for standalone snapshot check and inline CDC check. S3 output still
 uses the configured local rolling-log directory and limits before upload. Structure check, check-log
@@ -296,95 +296,39 @@ The CDC checker queue is deliberately decoupled from the migration pipeline. Whe
 the oldest pending batch instead of blocking writes. Checker processing/output failures are logged
 without failing the main CDC write path. Snapshot and structure checks do not use this queue.
 
-# [filter]
+# [source.<kind>]
 
-| Config           | Description                                                          | Example                                                                                                                              | Default |
-| ---------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------- |
-| do_dbs           | databases to be synced, takes union with do_tbs                      | db_1,db_2*,db*&#                                                                                                                     | -       |
-| ignore_dbs       | databases to be filtered, takes union with ignore_tbs                | db_1,db_2*,db*&#                                                                                                                     | -       |
-| do_tbs           | tables to be synced, takes union with do_dbs                         | db_1.tb_1,db_2*.tb_2*,db*&#.tb*&#                                                                                                    | -       |
-| ignore_tbs       | tables to be filtered, takes union with ignore_dbs                   | db_1.tb_1,db_2*.tb_2*,db*&#.tb*&#                                                                                                    | -       |
-| ignore_cols      | table columns to be filtered                                         | json:[{"db":"db_1","tb":"tb_1","ignore_cols":["f_2","f_3"]},{"db":"db_2","tb":"tb_2","ignore_cols":["f_3"]}]                         | -       |
-| do_events        | events to be synced                                                  | insert,update,delete                                                                                                                 | \*      |
-| do_ddls          | ddls to be synced, for mysql cdc tasks                               | create_database,drop_database,alter_database,create_table,drop_table,truncate_table,rename_table,alter_table,create_index,drop_index | -       |
-| do_dcls          | DCL statements to be synced, for supported structure tasks           | create_user,grant                                                                                                                    | -       |
-| do_structures    | structures to be migrated in structure migration tasks               | mysql/pg: database,table,constraint,sequence,comment,index; mongo: collection,shardkey                                               | \*      |
-| ignore_cmds      | commands to be filtered, for redis cdc tasks                         | flushall,flushdb                                                                                                                     | -       |
-| where_conditions | where conditions for the source SELECT SQL during snapshot migration | json:[{"db":"db_1","tb":"tb_1","condition":"f_0 > 1"},{"db":"db_2","tb":"tb_2","condition":"f_0 > 1 AND f_1 < 9"}]                   | -       |
+Use these sections to select data, exclude objects, and map database, table, column or Kafka topic names.
 
-## Values
+| Section                                  | Purpose                                                            |
+| ---------------------------------------- | ------------------------------------------------------------------ |
+| `[source.db]`                            | MySQL-style databases, MongoDB databases or Redis database numbers |
+| `[source.schema]`                        | PostgreSQL schemas; `database.schema` for SQL Server               |
+| `[source.table]` / `[source.collection]` | Tables or MongoDB collections                                      |
+| `[source.column]`                        | Column selection, exclusion and name mapping                       |
+| `[filter].do_events`                     | insert, update and delete events                                   |
+| `[filter].do_ddls` / `[filter].do_dcls`  | DDL / DCL types                                                    |
+| `[filter].do_structures`                 | Object types for structure migration                               |
+| `[filter].ignore_cmds`                   | Redis commands                                                     |
 
-- All configurations support multiple items, which are separated by ",". Example: do_dbs=db_1,db_2.
-- Set to `*` to match all. Example: `do_dbs=*`.
-- Keep empty to match nothing. Example: ignore_dbs=.
-- `ignore_cols` and `where_conditions` are in JSON format and must start with `json:`.
-- do_events takes one or more values from **insert**, **update**, and **delete**.
-- do_dcls takes one or more values from **create_user**, **alter_user**, **create_role**,
-  **drop_user**, **drop_role**, **grant**, **revoke**, and **set_role**.
-- `do_structures` takes structure object types. For MySQL/PostgreSQL, common values include
-  **database**, **table**, **constraint**, **sequence**, **comment**, and **index**. For MongoDB,
-  supported values are **collection**, **shardkey**. MongoDB does not use a separate
-  **database** structure type; databases are created implicitly by creating collections. **shardkey**
-  copies source sharding definitions for sharded collections and runs only when the target is
-  connected through `mongos`.
+```ini
+[source.db]
+include=inventory
+route=inventory:archive
 
-## Priority
+[source.table]
+exclude=inventory.tmp*
+where_conditions=inventory.orders:"id > 100"
+route=inventory.orders:archive.order_history
+```
 
-- ignore_tbs + ignore_dbs > do_tbs + do_dbs.
-- If a table matches both **ignore** configs and **do** configs, the table will be filtered.
-- If both do_tbs and do_dbs are configured, **the filter is the union of both**. If both ignore_tbs and ignore_dbs are configured, **the filter is the union of both**.
+This selects `inventory`, excludes tables starting with `tmp`, and writes to `archive`. The `orders` table becomes `order_history`; snapshot migration and snapshot checking query only rows with `id > 100`.
 
-## Wildcard
+`include` / `exclude` support `*`, `?` and regular expressions; `route` uses exact names.
 
-| Wildcard | Description                 |
-| -------- | --------------------------- |
-| \*       | Matches multiple characters |
-| ?        | Matches 0 or 1 characters   |
+`to_<kind>` defines a dispatch mapping that selects the destination resource receiving the data. `<kind>` is its resource type; `to_topic` is the Kafka topic case. Place dispatch mappings in the source resource section, such as `[source.table]`. `route` changes names carried by the data; dispatch selects the receiving location. See the [MySQL → Kafka → MySQL example](rules.md#topology-example-mysql--kafka--mysql) for the topology, producer/consumer configurations and final tables.
 
-Used in: do_dbs, ignore_dbs, do_tbs, and ignore_tbs.
-
-## Escapes
-
-| Database | Before      | After               |
-| -------- | ----------- | ------------------- |
-| mysql    | db\*&#      | \`db\*&#\`          |
-| mysql    | db*&#.tb*$# | \`db*&#\`.\`tb*$#\` |
-| pg       | db\*&#      | "db\*&#"            |
-| pg       | db*&#.tb*$# | "db\*&#"."tb\*$#"   |
-
-Names should be enclosed in escape characters if there are special characters.
-
-Used in: do_dbs, ignore_dbs, do_tbs and ignore_tbs.
-
-# [router]
-
-| Config    | Description                                                         | Example                                                                      | Default |
-| --------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------- |
-| db_map    | database mapping                                                    | db_1:dst_db_1,db_2:dst_db_2                                                  | -       |
-| tb_map    | table mapping                                                       | db_1.tb_1:dst_db_1.dst_tb_1,db_1.tb_2:dst_db_1.dst_tb_2                      | -       |
-| col_map   | column mapping                                                      | json:[{"db":"db_1","tb":"tb_1","col_map":{"f_0":"dst_f_0","f_1":"dst_f_1"}}] | -       |
-| topic_map | table -> kafka topic mapping, for mysql/pg -> kafka tasks. required | \*.\*:default_topic,test_db_2.\*:topic2,test_db_2.tb_1:topic3                | -       |
-
-## Values
-
-- A mapping rule consists of the source and target, which are separated by ":".
-- All configurations support multiple items, which are separated by ",". Example: db_map=db_1:dst_db_1,db_2:dst_db_2.
-- col_map value is in JSON format and must start with `json:`.
-- If not set, data will be routed to the same databases/tables/columns with the source database.
-
-## Priority
-
-- tb_map > db_map.
-- col_map only works for column mapping. If a table needs database + table + column mapping, tb_map/db_map must be set.
-- topic_map: test_db_2.tb_1:topic3 > test_db_2.\*:topic2 > \*.\*:default_topic.
-
-## Wildcard
-
-Not supported.
-
-## Escapes
-
-Same with [filter].
+See [filtering and routing](rules.md) for fields, precedence and database examples. Maintenance and migration of existing `[filter]` / `[router]` files are covered in [Legacy config](legacy_config.md).
 
 # [pipeline]
 
@@ -412,13 +356,13 @@ Same with [filter].
 
 ## parallel_type
 
-| Type      | Strategy                                                                                                                                                                                                                                                                      | Usage                               | Advantages | Disadvantages        |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- | ---------- | -------------------- |
-| snapshot  | Records in cache are divided into [parallel_size] partitions, and each partition will be synced in batches in a separate thread.                                                                                                                                              | snapshot tasks for mysql/pg/mongo   | fast       |                      |
-| serial    | Single thread, one by one.                                                                                                                                                                                                                                                    | all                                 |            | slow                 |
+| Type      | Strategy                                                                                                                                                                                                    | Usage                               | Advantages | Disadvantages        |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- | ---------- | -------------------- |
+| snapshot  | Records in cache are divided into [parallel_size] partitions, and each partition will be synced in batches in a separate thread.                                                                            | snapshot tasks for mysql/pg/mongo   | fast       |                      |
+| serial    | Single thread, one by one.                                                                                                                                                                                  | all                                 |            | slow                 |
 | rdb_merge | Merge row changes in cache into write-friendly insert + delete batches, then divide them into [parallel_size] partitions for parallel syncing. It is used by MySQL/PG CDC, check, review, and revise flows. | mysql/pg CDC, check, review, revise | fast       | eventual consistency |
-| mongo     | Mongo version of merge parallelization, also used by standalone MongoDB check and review flows.                                                                                                           | mongo CDC, check, review            |            |                      |
-| redis     | Single thread, batch/serial writing(determined by [sinker] batch_size)                                                                                                                                                                                                        | snapshot/CDC tasks for redis        |            |                      |
+| mongo     | Mongo version of merge parallelization, also used by standalone MongoDB check and review flows.                                                                                                             | mongo CDC, check, review            |            |                      |
+| redis     | Single thread, batch/serial writing(determined by [sinker] batch_size)                                                                                                                                      | snapshot/CDC tasks for redis        |            |                      |
 
 ## snapshot chunk rebalance
 
@@ -459,22 +403,22 @@ In some scenarios, task_id is used to distinguish task uniqueness, such as when 
 
 # [resumer]
 
-| Config               | Description                                                            | Example                                | Default                |
-| -------------------- | ---------------------------------------------------------------------- | -------------------------------------- | ---------------------- |
-| resume_type          | `dummy`, `from_log`, `from_target`, or `from_db`                       | from_target                            | dummy                  |
-| log_dir              | log directory used by `from_log`                                       | ./logs                                 | `[runtime].log_dir`    |
-| config_file          | optional resume config file used by `from_log`                         | ./resume.config                        | empty                  |
-| url                  | database URL used by `from_db`                                         | `mysql://127.0.0.1:3306`               | required for `from_db` |
-| db_type              | database type used by `from_db`                                        | mysql                                  | required for `from_db` |
-| username             | database username used by `from_db`                                    | root                                   | empty                  |
-| password             | database password used by `from_db`                                    | password                               | empty                  |
-| ssl_mode             | MySQL/PostgreSQL/Redis/MongoDB TLS mode used by `from_db`: `disable`, `require`, `verify_ca`, `verify_full`. | verify_ca                              | not set                |
-| ssl_ca_path          | CA certificate path used by MySQL/PostgreSQL/Redis/MongoDB `from_db` TLS verification | /etc/ssl/certs/ca.pem                  | empty                  |
-| ssl_client_cert_path | Client certificate PEM path (MongoDB: combined certificate/private key PEM); unsupported by MSSQL | /etc/ssl/client.crt | empty |
-| ssl_client_key_path | Client private key PEM path; empty uses `ssl_client_cert_path` as a combined PEM; MongoDB requires the combined file | /etc/ssl/client.key | empty |
-| is_direct_connection | MongoDB driver `directConnection` option used by `from_db`             | true                                   | not set                |
-| table_full_name      | target table used to store resume state for `from_db` or `from_target` | apecloud_metadata.apedts_task_position | empty                  |
-| max_connections      | maximum resumer connection pool size                                   | 5                                      | 5                      |
+| Config               | Description                                                                                                          | Example                                | Default                |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------- | -------------------------------------- | ---------------------- |
+| resume_type          | `dummy`, `from_log`, `from_target`, or `from_db`                                                                     | from_target                            | dummy                  |
+| log_dir              | log directory used by `from_log`                                                                                     | ./logs                                 | `[runtime].log_dir`    |
+| config_file          | optional resume config file used by `from_log`                                                                       | ./resume.config                        | empty                  |
+| url                  | database URL used by `from_db`                                                                                       | `mysql://127.0.0.1:3306`               | required for `from_db` |
+| db_type              | database type used by `from_db`                                                                                      | mysql                                  | required for `from_db` |
+| username             | database username used by `from_db`                                                                                  | root                                   | empty                  |
+| password             | database password used by `from_db`                                                                                  | password                               | empty                  |
+| ssl_mode             | MySQL/PostgreSQL/Redis/MongoDB TLS mode used by `from_db`: `disable`, `require`, `verify_ca`, `verify_full`.         | verify_ca                              | not set                |
+| ssl_ca_path          | CA certificate path used by MySQL/PostgreSQL/Redis/MongoDB `from_db` TLS verification                                | /etc/ssl/certs/ca.pem                  | empty                  |
+| ssl_client_cert_path | Client certificate PEM path (MongoDB: combined certificate/private key PEM); unsupported by MSSQL                    | /etc/ssl/client.crt                    | empty                  |
+| ssl_client_key_path  | Client private key PEM path; empty uses `ssl_client_cert_path` as a combined PEM; MongoDB requires the combined file | /etc/ssl/client.key                    | empty                  |
+| is_direct_connection | MongoDB driver `directConnection` option used by `from_db`                                                           | true                                   | not set                |
+| table_full_name      | target table used to store resume state for `from_db` or `from_target`                                               | apecloud_metadata.apedts_task_position | empty                  |
+| max_connections      | maximum resumer connection pool size                                                                                 | 5                                      | 5                      |
 
 For details, please refer to the resumer documentation: [resuming at breakpoint](/docs/en/snapshot/resume.md).
 
@@ -502,17 +446,17 @@ marker summaries and Prometheus counters remain cumulative.
 
 This optional section is used by the MySQL `dbengine` metadata-center mode.
 
-| Config              | Description                                               | Example                  | Default   |
-| ------------------- | --------------------------------------------------------- | ------------------------ | --------- |
-| type                | metadata-center type: `basic` or `dbengine`               | dbengine                 | basic     |
-| url                 | metadata database URL; required for MySQL `dbengine` mode | `mysql://127.0.0.1:3306` | required  |
-| username            | metadata database username                                | root                     | empty     |
-| password            | metadata database password                                | password                 | empty     |
-| ssl_mode            | MySQL TLS mode: `disable`, `require`, `verify_ca`, `verify_full`. | verify_full              | not set   |
-| ssl_ca_path         | CA certificate path                                       | /etc/ssl/certs/ca.pem    | empty     |
-| ssl_client_cert_path | Client certificate PEM path (MongoDB: combined certificate/private key PEM); unsupported by MSSQL | /etc/ssl/client.crt | empty |
-| ssl_client_key_path | Client private key PEM path; empty uses `ssl_client_cert_path` as a combined PEM; MongoDB requires the combined file | /etc/ssl/client.key | empty |
-| ddl_conflict_policy | DDL conflict policy: `interrupt` or `ignore`              | interrupt                | interrupt |
+| Config               | Description                                                                                                          | Example                  | Default   |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------ | --------- |
+| type                 | metadata-center type: `basic` or `dbengine`                                                                          | dbengine                 | basic     |
+| url                  | metadata database URL; required for MySQL `dbengine` mode                                                            | `mysql://127.0.0.1:3306` | required  |
+| username             | metadata database username                                                                                           | root                     | empty     |
+| password             | metadata database password                                                                                           | password                 | empty     |
+| ssl_mode             | MySQL TLS mode: `disable`, `require`, `verify_ca`, `verify_full`.                                                    | verify_full              | not set   |
+| ssl_ca_path          | CA certificate path                                                                                                  | /etc/ssl/certs/ca.pem    | empty     |
+| ssl_client_cert_path | Client certificate PEM path (MongoDB: combined certificate/private key PEM); unsupported by MSSQL                    | /etc/ssl/client.crt      | empty     |
+| ssl_client_key_path  | Client private key PEM path; empty uses `ssl_client_cert_path` as a combined PEM; MongoDB requires the combined file | /etc/ssl/client.key      | empty     |
+| ddl_conflict_policy  | DDL conflict policy: `interrupt` or `ignore`                                                                         | interrupt                | interrupt |
 
 The metadata-center URL must differ from both the extractor URL and the effective destination URL.
 

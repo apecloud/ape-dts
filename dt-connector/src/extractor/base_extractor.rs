@@ -3,6 +3,7 @@ use std::sync::{
     Arc,
 };
 
+use dt_common::router::DtRouter;
 use dt_common::{
     config::{
         config_enums::DbType,
@@ -24,7 +25,7 @@ use dt_common::{
 };
 
 use super::extractor_monitor::ExtractorMonitor;
-use crate::{data_marker::DataMarker, rdb_router::RdbRouter};
+use crate::data_marker::DataMarker;
 
 pub struct ExtractState {
     pub monitor: ExtractorMonitor,
@@ -132,7 +133,7 @@ impl ExtractState {
 #[derive(Clone)]
 pub struct BaseExtractor {
     pub buffer: Arc<DtQueue>,
-    pub router: Option<RdbRouter>,
+    pub router: Option<DtRouter>,
     pub shut_down: Arc<AtomicBool>,
 }
 
@@ -173,7 +174,7 @@ impl BaseExtractor {
         position: Position,
     ) -> anyhow::Result<()> {
         let row_data = if let Some(router) = &self.router {
-            router.route_row(row_data)
+            router.route_row(row_data)?
         } else {
             row_data
         };
@@ -187,8 +188,19 @@ impl BaseExtractor {
         ddl_data: DdlData,
         position: Position,
     ) -> anyhow::Result<()> {
+        self.push_ddl_with_commit_position(state, ddl_data, position, None)
+            .await
+    }
+
+    pub async fn push_ddl_with_commit_position(
+        &self,
+        state: &mut ExtractState,
+        ddl_data: DdlData,
+        position: Position,
+        commit_position: Option<&Position>,
+    ) -> anyhow::Result<()> {
         let ddl_data = if let Some(router) = &self.router {
-            router.route_ddl(ddl_data)
+            router.route_ddl(ddl_data)?
         } else {
             ddl_data
         };
@@ -200,8 +212,15 @@ impl BaseExtractor {
             )
             .await;
         }
-        self.push_dt_data(state, DtData::Ddl { ddl_data }, position)
-            .await
+        self.push_dt_data(
+            state,
+            DtData::Ddl {
+                ddl_data,
+                commit_position: commit_position.map(|position| Box::new(position.clone())),
+            },
+            position,
+        )
+        .await
     }
 
     pub async fn push_dcl(
@@ -220,7 +239,7 @@ impl BaseExtractor {
         struct_data: StructData,
     ) -> anyhow::Result<()> {
         let struct_data = if let Some(router) = &self.router {
-            router.route_struct(struct_data)
+            router.route_struct(struct_data)?
         } else {
             struct_data
         };

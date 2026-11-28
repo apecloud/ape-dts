@@ -3,7 +3,7 @@ name: Integration Tests
 on:
   pull_request:
     branches: [main, "release-*"]
-    types: [opened, synchronize, reopened, edited, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - "**.md"
       - "docs/**"
@@ -62,6 +62,17 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: true
+
+      - name: Use classic Docker image store for Redis 2.8
+        if: matrix.suite == 'redis_to_redis_2_8'
+        uses: docker/setup-docker-action@v5
+        with:
+          daemon-config: |
+            {
+              "features": {
+                "containerd-snapshotter": false
+              }
+            }
 
       - name: Start required services
         working-directory: dt-tests

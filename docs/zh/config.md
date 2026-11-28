@@ -6,27 +6,27 @@
 
 # [extractor]
 
-| 配置                 | 作用                                                                        | 示例                                                                                                 | 默认                                                                                   |
-| :------------------- | :-------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
-| db_type              | 源端数据库类型                                                              | mysql                                                                                                | 必填                                                                                   |
-| extract_type         | 拉取类型，支持值由 `db_type` 决定                                           | snapshot                                                                                             | 必填                                                                                   |
-| url                  | 数据库 URL；账号密码可写入 URL，也可单独配置                                | `mysql://127.0.0.1:3307`                                                                             | 空                                                                                     |
-| username             | 数据库连接账号                                                              | root                                                                                                 | 空                                                                                     |
-| password             | 数据库连接密码                                                              | password                                                                                             | 空                                                                                     |
+| 配置                 | 作用                                                                                                   | 示例                                                                                                 | 默认                                                                                   |
+| :------------------- | :----------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
+| db_type              | 源端数据库类型                                                                                         | mysql                                                                                                | 必填                                                                                   |
+| extract_type         | 拉取类型，支持值由 `db_type` 决定                                                                      | snapshot                                                                                             | 必填                                                                                   |
+| url                  | 数据库 URL；账号密码可写入 URL，也可单独配置                                                           | `mysql://127.0.0.1:3307`                                                                             | 空                                                                                     |
+| username             | 数据库连接账号                                                                                         | root                                                                                                 | 空                                                                                     |
+| password             | 数据库连接密码                                                                                         | password                                                                                             | 空                                                                                     |
 | ssl_mode             | MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS 模式，可选 `disable`、`require`、`verify_ca`、`verify_full`。 | verify_ca                                                                                            | 不设置                                                                                 |
-| ssl_ca_path          | MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS 校验使用的 CA 证书路径                            | /etc/ssl/certs/ca.pem                                                                                | 空                                                                                     |
-| ssl_client_cert_path | 客户端证书 PEM 路径；MongoDB 使用证书和私钥合并的 PEM 文件；MSSQL 不支持 | /etc/ssl/client.crt | 空 |
-| ssl_client_key_path | 客户端私钥 PEM 路径；为空时从 ssl_client_cert_path 指定的合并 PEM 读取；MongoDB 必须使用合并文件 | /etc/ssl/client.key | 空 |
-| max_connections      | 源端连接池最大连接数                                                        | 10                                                                                                   | 10                                                                                     |
-| batch_size           | 批量拉取行数；使用 chunk 切分时，也作为源端目标 chunk 大小                  | 10000                                                                                                | `[pipeline].buffer_size / 有效 snapshot 并发数。为0的话直接使用[pipeline].buffer_size` |
-| max_rps              | 源端每秒最大记录数，`0` 表示不限制                                          | 1000                                                                                                 | 0                                                                                      |
-| max_mbps             | 源端每秒最大 MiB，`0` 表示不限制                                            | 100                                                                                                  | 0                                                                                      |
-| app_name             | 连接应用名，当前用于 MongoDB                                                | APE_DTS                                                                                              | APE_DTS                                                                                |
-| parallel_type        | 全量拉取并发策略                                                            | table                                                                                                | table                                                                                  |
-| parallel_size        | 源端 snapshot worker 上限                                                   | 4                                                                                                    | 1；兼容回退到 `[runtime].tb_parallel_size`                                             |
-| partition_cols       | MySQL/PostgreSQL 全量同步的数据切分列，每张表只支持一列                     | json:[{"db":"db_1","tb":"tb_1","partition_col":"id"},{"db":"db_2","tb":"tb_2","partition_col":"id"}] | 空                                                                                     |
-| is_direct_connection | MongoDB driver 的 `directConnection` 选项                                   | true                                                                                                 | 不设置（使用 driver 默认行为）                                                         |
-| is_cluster           | Redis snapshot/CDC/snapshot-and-CDC 是否使用集群模式                        | true                                                                                                 | 不设置或空（根据实际连接的 Redis 节点自动判断）                                        |
+| ssl_ca_path          | MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS 校验使用的 CA 证书路径                                        | /etc/ssl/certs/ca.pem                                                                                | 空                                                                                     |
+| ssl_client_cert_path | 客户端证书 PEM 路径；MongoDB 使用证书和私钥合并的 PEM 文件；MSSQL 不支持                               | /etc/ssl/client.crt                                                                                  | 空                                                                                     |
+| ssl_client_key_path  | 客户端私钥 PEM 路径；为空时从 ssl_client_cert_path 指定的合并 PEM 读取；MongoDB 必须使用合并文件       | /etc/ssl/client.key                                                                                  | 空                                                                                     |
+| max_connections      | 源端连接池最大连接数                                                                                   | 10                                                                                                   | 10                                                                                     |
+| batch_size           | 批量拉取行数；使用 chunk 切分时，也作为源端目标 chunk 大小                                             | 10000                                                                                                | `[pipeline].buffer_size / 有效 snapshot 并发数。为0的话直接使用[pipeline].buffer_size` |
+| max_rps              | 源端每秒最大记录数，`0` 表示不限制                                                                     | 1000                                                                                                 | 0                                                                                      |
+| max_mbps             | 源端每秒最大 MiB，`0` 表示不限制                                                                       | 100                                                                                                  | 0                                                                                      |
+| app_name             | 连接应用名，当前用于 MongoDB                                                                           | APE_DTS                                                                                              | APE_DTS                                                                                |
+| parallel_type        | 全量拉取并发策略                                                                                       | table                                                                                                | table                                                                                  |
+| parallel_size        | 源端 snapshot worker 上限                                                                              | 4                                                                                                    | 1；兼容回退到 `[runtime].tb_parallel_size`                                             |
+| partition_cols       | MySQL/PostgreSQL 全量同步的数据切分列，每张表只支持一列                                                | json:[{"db":"db_1","tb":"tb_1","partition_col":"id"},{"db":"db_2","tb":"tb_2","partition_col":"id"}] | 空                                                                                     |
+| is_direct_connection | MongoDB driver 的 `directConnection` 选项                                                              | true                                                                                                 | 不设置（使用 driver 默认行为）                                                         |
+| is_cluster           | Redis snapshot/CDC/snapshot-and-CDC 是否使用集群模式                                                   | true                                                                                                 | 不设置或空（根据实际连接的 Redis 节点自动判断）                                        |
 
 ## url 转义
 
@@ -74,14 +74,14 @@ URL、ADO.NET、JDBC 中的加密和证书信任选项。
 
 下表描述当前分支中本次涉及的五个引擎；`verify_ca` 的驱动限制见上文。
 
-| 引擎 | ssl_mode | struct | snapshot | CDC | checker |
-| --- | --- | --- | --- | --- | --- |
-| MySQL | `disable`、`require` | 支持 | 支持 | 支持 | 支持 |
-| MySQL | `verify_ca`、`verify_full` | 支持 | 支持 | 不支持（binlog 驱动限制） | 支持 |
-| PostgreSQL | `disable`、`require`、`verify_ca`、`verify_full` | 支持 | 支持 | 支持 | 支持 |
-| MSSQL | `disable`、`require`、`verify_ca`、`verify_full` | 不支持 | 支持 | 不支持 | 不支持 |
-| Redis | `disable`、`require`、`verify_ca`、`verify_full` | 不支持 | 支持 | 支持（含 snapshot-and-CDC） | 不支持 |
-| MongoDB | `disable`、`require`、`verify_ca`、`verify_full` | 支持 | 支持 | 支持 | 支持 |
+| 引擎       | ssl_mode                                         | struct | snapshot | CDC                         | checker    |
+| ---------- | ------------------------------------------------ | ------ | -------- | --------------------------- | ---------- |
+| MySQL      | `disable`、`require`                             | 支持   | 支持     | 支持                        | 支持       |
+| MySQL      | `verify_ca`、`verify_full`                       | 支持   | 支持     | 不支持（binlog 驱动限制）   | 支持       |
+| PostgreSQL | `disable`、`require`、`verify_ca`、`verify_full` | 支持   | 支持     | 支持                        | 支持       |
+| MSSQL      | `disable`、`require`、`verify_ca`、`verify_full` | 支持   | 支持     | 不支持                      | 仅结构校验 |
+| Redis      | `disable`、`require`、`verify_ca`、`verify_full` | 不支持 | 支持     | 支持（含 snapshot-and-CDC） | 不支持     |
+| MongoDB    | `disable`、`require`、`verify_ca`、`verify_full` | 支持   | 支持     | 支持                        | 支持       |
 
 TLS 测试和 fixture 统一放在 `dt-tests/tests/tls/`，引擎、架构和版本目录同级排列
 （如 `mongo_shard`、`redis_cluster_6_2`），目录内按任务类型组织 fixture；公共测试 harness
@@ -143,10 +143,10 @@ snapshot-and-CDC，包括集群只加密场景；MongoDB TLS 测试覆盖 `requi
 | url                            | 数据库 URL；账号密码可写入 URL，也可单独配置                                                                      | `mysql://127.0.0.1:3307` | 空                                                          |
 | username                       | 数据库连接账号                                                                                                    | root                     | 空                                                          |
 | password                       | 数据库连接密码                                                                                                    | password                 | 空                                                          |
-| ssl_mode                       | MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS 模式，可选 `disable`、`require`、`verify_ca`、`verify_full`。 | verify_ca                | 不设置                                                      |
-| ssl_ca_path                    | MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS 校验使用的 CA 证书路径                                                                    | /etc/ssl/certs/ca.pem    | 空                                                          |
-| ssl_client_cert_path | 客户端证书 PEM 路径；MongoDB 使用证书和私钥合并的 PEM 文件；MSSQL 不支持 | /etc/ssl/client.crt | 空 |
-| ssl_client_key_path | 客户端私钥 PEM 路径；为空时从 ssl_client_cert_path 指定的合并 PEM 读取；MongoDB 必须使用合并文件 | /etc/ssl/client.key | 空 |
+| ssl_mode                       | MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS 模式，可选 `disable`、`require`、`verify_ca`、`verify_full`。            | verify_ca                | 不设置                                                      |
+| ssl_ca_path                    | MySQL/PostgreSQL/MSSQL/Redis/MongoDB TLS 校验使用的 CA 证书路径                                                   | /etc/ssl/certs/ca.pem    | 空                                                          |
+| ssl_client_cert_path           | 客户端证书 PEM 路径；MongoDB 使用证书和私钥合并的 PEM 文件；MSSQL 不支持                                          | /etc/ssl/client.crt      | 空                                                          |
+| ssl_client_key_path            | 客户端私钥 PEM 路径；为空时从 ssl_client_cert_path 指定的合并 PEM 读取；MongoDB 必须使用合并文件                  | /etc/ssl/client.key      | 空                                                          |
 | batch_size                     | 批量写入行数，必须大于 `0`                                                                                        | 200                      | 200                                                         |
 | max_connections                | 目标端连接池最大连接数                                                                                            | 10                       | 10                                                          |
 | max_rps                        | 目标端每秒最大记录数，`0` 表示不限制                                                                              | 1000                     | 0                                                           |
@@ -188,14 +188,14 @@ snapshot-and-CDC，包括集群只加密场景；MongoDB TLS 测试覆盖 `requi
 - inline CDC：使用 `extract_type=cdc`、`[sinker].sink_type=write`，并设置
   `[checker_cdc].is_enabled=true`。写入后通过 CDC checker queue 异步校验。
 
-| 配置                  | 作用                           | 示例 | 默认                  |
-| :-------------------- | :----------------------------- | :--- | :-------------------- |
-| batch_size            | 单次 checker 查询的最大行数    | 200  | 200                   |
-| sample_percent        | snapshot/CDC 校验的百分比抽样  | 25   | 空（校验全部行/变更） |
-| recheck_count         | 临时不一致的重试次数           | 4    | 0                     |
-| recheck_interval_secs | 重试间隔（秒）                 | 5    | 0                     |
-| recheck_queue_size    | 待重试行数上限                 | 10000 | 10000                |
-| recheck_queue_memory_mb | 待重试数据内存上限（MiB）    | 256  | 256                   |
+| 配置                    | 作用                          | 示例  | 默认                  |
+| :---------------------- | :---------------------------- | :---- | :-------------------- |
+| batch_size              | 单次 checker 查询的最大行数   | 200   | 200                   |
+| sample_percent          | snapshot/CDC 校验的百分比抽样 | 25    | 空（校验全部行/变更） |
+| recheck_count           | 临时不一致的重试次数          | 4     | 0                     |
+| recheck_interval_secs   | 重试间隔（秒）                | 5     | 0                     |
+| recheck_queue_size      | 待重试行数上限                | 10000 | 10000                 |
+| recheck_queue_memory_mb | 待重试数据内存上限（MiB）     | 256   | 256                   |
 
 说明：
 
@@ -204,7 +204,7 @@ snapshot-and-CDC，包括集群只加密场景；MongoDB TLS 测试覆盖 `requi
   Standalone snapshot 在抽取阶段采样；inline snapshot/CDC 会完整写入，再在 fetch 目标数据前按
   key hash 确定性采样。
 - Standalone snapshot check 支持 MySQL、PostgreSQL、MongoDB；standalone struct check
-  支持 MySQL、PostgreSQL。
+  支持 MySQL、PostgreSQL、MongoDB。
 - Inline snapshot check 支持 MySQL、PostgreSQL、MongoDB 写入目标。
 - inline CDC reconciliation 不使用 `recheck_count` 和 `recheck_interval_secs`。
 - Retry buffer 达到行数或内存上限时，不会丢弃检查结果；新发现的不一致会跳过重试并立即输出。
@@ -238,23 +238,23 @@ recheck_queue_memory_mb=256
 
 校验结果输出配置。省略该 section 时，默认写入 `runtime.log_dir/check` 下的本地日志。
 
-| 配置                 | 作用                                                         | 示例          | 默认 |
-| :------------------- | :----------------------------------------------------------- | :------------ | :--- |
-| output_type          | 输出介质：`logs` 或 `s3`                                | logs          | logs |
-| output_full_row      | diff 日志是否包含完整源端/目标端行                           | false         | false |
-| output_revise_sql    | 是否生成修复语句到 `sql.log`                               | true          | false |
-| revise_match_full_row| 生成修复语句时是否用完整行作为匹配条件                       | false         | false |
-| check_log_dir        | 本地校验日志目录                                             | /tmp/check    | 空（使用 `runtime.log_dir/check`） |
-| check_log_file_size  | `diff.log`、`miss.log`、`sql.log` 单文件大小上限       | 100mb         | 100mb |
-| check_log_max_rows   | `diff.log`/`miss.log` 最大行数                           | 1000          | 1000 |
-| s3_bucket            | S3 bucket，`output_type=s3` 时必填                          | my-bucket     | - |
-| s3_access_key_id     | S3 access key                                                | AKIA...       | 空 |
-| s3_secret_access_key | S3 secret key                                                | ****          | 空 |
-| s3_region            | S3 region                                                    | us-east-1     | 空 |
-| s3_endpoint          | 自定义 S3 endpoint                                           | https://...   | 空 |
-| s3_root_dir          | S3 helper 使用的本地/挂载根目录                              | /tmp/check    | 空 |
-| s3_root_url          | S3 helper 使用的根 URL                                       | s3://bucket   | 空 |
-| s3_key_prefix        | 上传日志的 key prefix                                        | task1/check   | 空 |
+| 配置                  | 作用                                             | 示例        | 默认                               |
+| :-------------------- | :----------------------------------------------- | :---------- | :--------------------------------- |
+| output_type           | 输出介质：`logs` 或 `s3`                         | logs        | logs                               |
+| output_full_row       | diff 日志是否包含完整源端/目标端行               | false       | false                              |
+| output_revise_sql     | 是否生成修复语句到 `sql.log`                     | true        | false                              |
+| revise_match_full_row | 生成修复语句时是否用完整行作为匹配条件           | false       | false                              |
+| check_log_dir         | 本地校验日志目录                                 | /tmp/check  | 空（使用 `runtime.log_dir/check`） |
+| check_log_file_size   | `diff.log`、`miss.log`、`sql.log` 单文件大小上限 | 100mb       | 100mb                              |
+| check_log_max_rows    | `diff.log`/`miss.log` 最大行数                   | 1000        | 1000                               |
+| s3_bucket             | S3 bucket，`output_type=s3` 时必填               | my-bucket   | -                                  |
+| s3_access_key_id      | S3 access key                                    | AKIA...     | 空                                 |
+| s3_secret_access_key  | S3 secret key                                    | \*\*\*\*    | 空                                 |
+| s3_region             | S3 region                                        | us-east-1   | 空                                 |
+| s3_endpoint           | 自定义 S3 endpoint                               | https://... | 空                                 |
+| s3_root_dir           | S3 helper 使用的本地/挂载根目录                  | /tmp/check  | 空                                 |
+| s3_root_url           | S3 helper 使用的根 URL                           | s3://bucket | 空                                 |
+| s3_key_prefix         | 上传日志的 key prefix                            | task1/check | 空                                 |
 
 `output_type=s3` 仅支持 standalone snapshot check 和 inline CDC check。S3 模式仍会使用配置的
 本地滚动日志目录和限制，再执行上传。Struct check、check-log review 和 inline snapshot check
@@ -264,11 +264,11 @@ recheck_queue_memory_mb=256
 
 仅用于 CDC 异步校验的配置。
 
-| 配置                    | 作用                         | 示例 | 默认 |
-| :---------------------- | :--------------------------- | :--- | :--- |
-| is_enabled              | 启用 inline CDC check        | true | false |
-| queue_size              | 待处理 CDC checker batch 数  | 200  | 200 |
-| check_log_interval_secs | CDC 校验结果周期输出间隔（秒）| 30   | 30 |
+| 配置                    | 作用                           | 示例 | 默认  |
+| :---------------------- | :----------------------------- | :--- | :---- |
+| is_enabled              | 启用 inline CDC check          | true | false |
+| queue_size              | 待处理 CDC checker batch 数    | 200  | 200   |
+| check_log_interval_secs | CDC 校验结果周期输出间隔（秒） | 30   | 30    |
 
 Inline CDC check 还要求：
 
@@ -280,93 +280,39 @@ Inline CDC check 还要求：
 CDC checker queue 用于主动与迁移 pipeline 解耦；队列满时淘汰最旧的待处理 batch，不阻塞写入。
 Checker 处理/输出失败只记录日志，不让主 CDC 写入链路失败。Snapshot 和 struct check 不使用该队列。
 
-# [filter]
+# [source.]
 
-| 配置             | 作用                                       | 示例                                                                                                                                 | 默认 |
-| :--------------- | :----------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------- | :--- |
-| do_dbs           | 需同步的库，和 do_tbs 取并集               | db_1,db_2*,\`db*&#\`                                                                                                                 | -    |
-| ignore_dbs       | 需过滤的库，和 ignore_tbs 取并集           | db_1,db_2*,\`db*&#\`                                                                                                                 | -    |
-| do_tbs           | 需同步的表，和 do_dbs 取并集               | db_1.tb_1,db_2*.tb_2*,\`db*&#\`.\`tb*&#\`                                                                                            | -    |
-| ignore_tbs       | 需过滤的表，和 ignore_dbs 取并集           | db_1.tb_1,db_2*.tb_2*,\`db*&#\`.\`tb*&#\`                                                                                            | -    |
-| ignore_cols      | 某些表需过滤的列                           | json:[{"db":"db_1","tb":"tb_1","ignore_cols":["f_2","f_3"]},{"db":"db_2","tb":"tb_2","ignore_cols":["f_3"]}]                         | -    |
-| do_events        | 需同步的事件                               | insert、update、delete                                                                                                               | \*   |
-| do_ddls          | 需同步的 ddl，适用于 mysql cdc 任务        | create_database,drop_database,alter_database,create_table,drop_table,truncate_table,rename_table,alter_table,create_index,drop_index | -    |
-| do_dcls          | 需同步的 DCL，适用于支持的结构任务         | create_user,grant                                                                                                                    | -    |
-| do_structures    | 结构迁移任务中需同步的结构                 | mysql/pg: database,table,constraint,sequence,comment,index；mongo: collection,shardkey                                               | \*   |
-| ignore_cmds      | 需忽略的命令，适用于 redis 增量任务        | flushall,flushdb                                                                                                                     | -    |
-| where_conditions | 全量同步时，对源端 select sql 添加过滤条件 | json:[{"db":"db_1","tb":"tb_1","condition":"f_0 > 1"},{"db":"db_2","tb":"tb_2","condition":"f_0 > 1 AND f_1 < 9"}]                   | -    |
+通过这些配置选择需要同步的数据，排除指定对象，或修改目标库、表、列和 Kafka topic。
 
-## 取值范围
+| 配置段                                   | 用途                                             |
+| ---------------------------------------- | ------------------------------------------------ |
+| `[source.db]`                            | MySQL 等数据库、MongoDB 数据库或 Redis 库编号    |
+| `[source.schema]`                        | PostgreSQL schema；SQL Server 的 `数据库.schema` |
+| `[source.table]` / `[source.collection]` | 表或 MongoDB 集合                                |
+| `[source.column]`                        | 数据列的选择、排除和名称映射                     |
+| `[filter].do_events`                     | insert、update、delete 事件                      |
+| `[filter].do_ddls` / `[filter].do_dcls`  | DDL / DCL 类型                                   |
+| `[filter].do_structures`                 | 结构迁移的对象类型                               |
+| `[filter].ignore_cmds`                   | Redis 命令                                       |
 
-- 所有配置项均支持多条配置，如 do_dbs 可包含多个库，以 , 分隔。
-- 如某配置项需匹配所有条目，则设置成 \*，如 do_dbs=\*。
-- 如某配置项不匹配任何条目，则设置成空，如 ignore_dbs=。
-- ignore_cols 和 where_conditions 是 JSON 格式，应包含 "json:" 前缀。
-- do_events 取值：insert、update、delete 中的一个或多个。
-- do_dcls 取值：create_user、alter_user、create_role、drop_user、drop_role、grant、revoke、
-  set_role 中的一个或多个。
-- do_structures 用于选择结构对象类型。MySQL/PostgreSQL 常用取值包括 **database**、**table**、
-  **constraint**、**sequence**、**comment**、**index**。MongoDB 支持 **collection**、**shardkey**。MongoDB 不使用独立的 **database** 结构类型，database 会在创建
-  collection 时由 MongoDB 隐式创建。**shardkey** 用于同步源端 sharded collection 的分片定义，
-  只有目标端通过 `mongos` 连接时才会真正执行。
+```ini
+[source.db]
+include=inventory
+route=inventory:archive
 
-## 优先级
+[source.table]
+exclude=inventory.tmp*
+where_conditions=inventory.orders:"id > 100"
+route=inventory.orders:archive.order_history
+```
 
-- ignore_tbs + ignore_dbs > do_tbs + do_dbs。
-- 如果某张表既匹配了 ignore 项，又匹配了 do 项，则该表会被过滤。
-- 如果 do_tbs 和 do_dbs 都有配置，**则同步范围为二者并集**，如果 ignore_tbs 和 ignore_dbs 均有配置，**则过滤范围为二者并集**。
+上例选择 `inventory`，排除 `tmp` 开头的表，将数据写入 `archive`。其中 `orders` 写入 `order_history`；全量迁移或全量校验时仅查询 `id > 100` 的行。
 
-## 通配符
+`include` / `exclude` 支持 `*`、`?` 和正则；`route` 使用精确名称。
 
-| 通配符 | 意义               |
-| :----- | :----------------- |
-| \*     | 匹配多个字符       |
-| ?      | 匹配 0 或 1 个字符 |
+`to_<kind>` 表示分发映射，决定数据发送到目标端的哪个资源；`<kind>` 是接收资源的类型，`to_topic` 是分发到 Kafka topic 的特例。分发映射放在源资源对应的配置段下，例如 `[source.table]`。`route` 修改数据中的资源名称，分发映射选择接收位置。完整的 MySQL → Kafka → MySQL 拓扑、生产/消费任务配置及落表结果见[分发示例](rules.md#拓扑示例mysql--kafka--mysql)。
 
-适用范围：do_dbs，ignore_dbs，do_tbs，ignore_tbs
-
-## 转义符
-
-| 数据库 | 转义前      | 转义后              |
-| :----- | :---------- | :------------------ |
-| mysql  | db\*&#      | \`db\*&#\`          |
-| mysql  | db*&#.tb*$# | \`db*&#\`.\`tb*$#\` |
-| pg     | db\*&#      | "db\*&#"            |
-| pg     | db*&#.tb*$# | "db*&#"."tb*$#"     |
-
-如果表名/库名包含特殊字符，需要用相应的转义符括起来。
-
-适用范围：do_dbs，ignore_dbs，do_tbs，ignore_tbs。
-
-# [router]
-
-| 配置      | 作用                                                    | 示例                                                                         | 默认 |
-| :-------- | :------------------------------------------------------ | :--------------------------------------------------------------------------- | :--- |
-| db_map    | 库级映射                                                | db_1:dst_db_1,db_2:dst_db_2                                                  | -    |
-| tb_map    | 表级映射                                                | db_1.tb_1:dst_db_1.dst_tb_1,db_1.tb_2:dst_db_1.dst_tb_2                      | -    |
-| col_map   | 列级映射                                                | json:[{"db":"db_1","tb":"tb_1","col_map":{"f_0":"dst_f_0","f_1":"dst_f_1"}}] | -    |
-| topic_map | 表名 -> kafka topic 映射，适用于 mysql/pg -> kafka 任务 | \*.\*:default_topic,test_db_2.\*:topic2,test_db_2.tb_1:topic3                | \*   |
-
-## 取值范围
-
-- 一个映射规则包括源和目标， 以 : 分隔。
-- 所有配置项均支持配置多条，如 db_map 可包含多个库映射，以 , 分隔。
-- col_map 是 JSON 格式，应包含 "json:" 前缀。
-- 如果不配置，则默认 **源库/表/列** 与 **目标库/表/列** 一致，这也是大多数情况。
-
-## 优先级
-
-- tb_map > db_map。
-- col_map 只专注于 **列** 映射，而不做 **库/表** 映射。也就是说，如果某张表需要 **库 + 表 + 列** 映射，需先配置好 tb_map 或 db_map。
-- topic_map，test_db_2.tb_1:topic3 > test_db_2.\*:topic2 > \*.\*:default_topic。
-
-## 通配符
-
-不支持。
-
-## 转义符
-
-和 [filter] 的规则一致。
+完整字段、匹配优先级和各数据库用例见[过滤与路由配置](rules.md)。已有 `[filter]` / `[router]` 文件的维护与迁移见 [Legacy config](legacy_config.md)。
 
 # [pipeline]
 
@@ -394,13 +340,13 @@ Checker 处理/输出失败只记录日志，不让主 CDC 写入链路失败。
 
 ## parallel_type 类型
 
-| 类型      | 并行策略                                                                                                                                                                             | 适用任务                            | 优点 | 缺点                                         |
-| :-------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------- | :--- | :------------------------------------------- |
-| snapshot  | 缓存中的数据分成 parallel_size 份，多线程并行，且批量写入目标                                                                                                                        | mysql/pg/mongo 全量                 | 快   |                                              |
-| serial    | 单线程，依次单条写入目标                                                                                                                                                             | 所有                                |      | 慢                                           |
+| 类型      | 并行策略                                                                                                                            | 适用任务                            | 优点 | 缺点                                         |
+| :-------- | :---------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------- | :--- | :------------------------------------------- |
+| snapshot  | 缓存中的数据分成 parallel_size 份，多线程并行，且批量写入目标                                                                       | mysql/pg/mongo 全量                 | 快   |                                              |
+| serial    | 单线程，依次单条写入目标                                                                                                            | 所有                                |      | 慢                                           |
 | rdb_merge | 将缓存中的行级变更整合成适合写入的 insert + delete 批次，再按 parallel_size 并行下发；用于 MySQL/PG CDC、check、review、revise 链路 | mysql/pg 增量、校验、review、revise | 快   | 最终一致性，破坏源端事务在目标端重放的完整性 |
-| mongo     | merge parallelizer 的 Mongo 版，也用于 standalone MongoDB check 和 review 链路                                                        | mongo 增量、校验、review            |      |                                              |
-| redis     | 单线程，批量/串行（由 sinker 的 batch_size 决定）写入                                                                                                                                | redis 全量/增量                     |      |                                              |
+| mongo     | merge parallelizer 的 Mongo 版，也用于 standalone MongoDB check 和 review 链路                                                      | mongo 增量、校验、review            |      |                                              |
+| redis     | 单线程，批量/串行（由 sinker 的 batch_size 决定）写入                                                                               | redis 全量/增量                     |      |                                              |
 
 ## snapshot chunk rebalance
 
@@ -443,22 +389,22 @@ rebalance_cost=rows
 
 # [resumer]
 
-| 配置                 | 作用                                                    | 示例                                   | 默认                |
-| :------------------- | :------------------------------------------------------ | :------------------------------------- | :------------------ |
-| resume_type          | `dummy`、`from_log`、`from_target` 或 `from_db`         | from_target                            | dummy               |
-| log_dir              | `from_log` 使用的日志目录                               | ./logs                                 | `[runtime].log_dir` |
-| config_file          | `from_log` 使用的可选 resume 配置文件                   | ./resume.config                        | 空                  |
-| url                  | `from_db` 使用的数据库 URL                              | `mysql://127.0.0.1:3306`               | `from_db` 时必填    |
-| db_type              | `from_db` 使用的数据库类型                              | mysql                                  | `from_db` 时必填    |
-| username             | `from_db` 使用的数据库账号                              | root                                   | 空                  |
-| password             | `from_db` 使用的数据库密码                              | password                               | 空                  |
+| 配置                 | 作用                                                                                                              | 示例                                   | 默认                |
+| :------------------- | :---------------------------------------------------------------------------------------------------------------- | :------------------------------------- | :------------------ |
+| resume_type          | `dummy`、`from_log`、`from_target` 或 `from_db`                                                                   | from_target                            | dummy               |
+| log_dir              | `from_log` 使用的日志目录                                                                                         | ./logs                                 | `[runtime].log_dir` |
+| config_file          | `from_log` 使用的可选 resume 配置文件                                                                             | ./resume.config                        | 空                  |
+| url                  | `from_db` 使用的数据库 URL                                                                                        | `mysql://127.0.0.1:3306`               | `from_db` 时必填    |
+| db_type              | `from_db` 使用的数据库类型                                                                                        | mysql                                  | `from_db` 时必填    |
+| username             | `from_db` 使用的数据库账号                                                                                        | root                                   | 空                  |
+| password             | `from_db` 使用的数据库密码                                                                                        | password                               | 空                  |
 | ssl_mode             | `from_db` 使用的 MySQL/PostgreSQL/Redis/MongoDB TLS 模式，可选 `disable`、`require`、`verify_ca`、`verify_full`。 | verify_ca                              | 不设置              |
-| ssl_ca_path          | `from_db` 使用的 MySQL/PostgreSQL/Redis/MongoDB CA 证书路径     | /etc/ssl/certs/ca.pem                  | 空                  |
-| ssl_client_cert_path | 客户端证书 PEM 路径；MongoDB 使用证书和私钥合并的 PEM 文件；MSSQL 不支持 | /etc/ssl/client.crt | 空 |
-| ssl_client_key_path | 客户端私钥 PEM 路径；为空时从 ssl_client_cert_path 指定的合并 PEM 读取；MongoDB 必须使用合并文件 | /etc/ssl/client.key | 空 |
-| is_direct_connection | `from_db` 使用的 MongoDB driver `directConnection` 选项 | true                                   | 不设置              |
-| table_full_name      | `from_db` 或 `from_target` 保存断点状态的目标表         | apecloud_metadata.apedts_task_position | 空                  |
-| max_connections      | resumer 连接池最大连接数                                | 5                                      | 5                   |
+| ssl_ca_path          | `from_db` 使用的 MySQL/PostgreSQL/Redis/MongoDB CA 证书路径                                                       | /etc/ssl/certs/ca.pem                  | 空                  |
+| ssl_client_cert_path | 客户端证书 PEM 路径；MongoDB 使用证书和私钥合并的 PEM 文件；MSSQL 不支持                                          | /etc/ssl/client.crt                    | 空                  |
+| ssl_client_key_path  | 客户端私钥 PEM 路径；为空时从 ssl_client_cert_path 指定的合并 PEM 读取；MongoDB 必须使用合并文件                  | /etc/ssl/client.key                    | 空                  |
+| is_direct_connection | `from_db` 使用的 MongoDB driver `directConnection` 选项                                                           | true                                   | 不设置              |
+| table_full_name      | `from_db` 或 `from_target` 保存断点状态的目标表                                                                   | apecloud_metadata.apedts_task_position | 空                  |
+| max_connections      | resumer 连接池最大连接数                                                                                          | 5                                      | 5                   |
 
 详情请参考断点续传文档：[断点续传](/docs/zh/snapshot/resume.md)。
 
@@ -484,17 +430,17 @@ Prometheus counter 仍保持累计语义。
 
 该可选 section 用于 MySQL `dbengine` 元数据中心模式。
 
-| 配置                | 作用                                      | 示例                     | 默认      |
-| :------------------ | :---------------------------------------- | :----------------------- | :-------- |
-| type                | 元数据中心类型：`basic` 或 `dbengine`     | dbengine                 | basic     |
-| url                 | 元数据库 URL，MySQL `dbengine` 模式下必填 | `mysql://127.0.0.1:3306` | 必填      |
-| username            | 元数据库账号                              | root                     | 空        |
-| password            | 元数据库密码                              | password                 | 空        |
-| ssl_mode            | MySQL TLS 模式，可选 `disable`、`require`、`verify_ca`、`verify_full`。 | verify_full              | 不设置    |
-| ssl_ca_path         | CA 证书路径                               | /etc/ssl/certs/ca.pem    | 空        |
-| ssl_client_cert_path | 客户端证书 PEM 路径；MongoDB 使用证书和私钥合并的 PEM 文件；MSSQL 不支持 | /etc/ssl/client.crt | 空 |
-| ssl_client_key_path | 客户端私钥 PEM 路径；为空时从 ssl_client_cert_path 指定的合并 PEM 读取；MongoDB 必须使用合并文件 | /etc/ssl/client.key | 空 |
-| ddl_conflict_policy | DDL 冲突策略：`interrupt` 或 `ignore`     | interrupt                | interrupt |
+| 配置                 | 作用                                                                                             | 示例                     | 默认      |
+| :------------------- | :----------------------------------------------------------------------------------------------- | :----------------------- | :-------- |
+| type                 | 元数据中心类型：`basic` 或 `dbengine`                                                            | dbengine                 | basic     |
+| url                  | 元数据库 URL，MySQL `dbengine` 模式下必填                                                        | `mysql://127.0.0.1:3306` | 必填      |
+| username             | 元数据库账号                                                                                     | root                     | 空        |
+| password             | 元数据库密码                                                                                     | password                 | 空        |
+| ssl_mode             | MySQL TLS 模式，可选 `disable`、`require`、`verify_ca`、`verify_full`。                          | verify_full              | 不设置    |
+| ssl_ca_path          | CA 证书路径                                                                                      | /etc/ssl/certs/ca.pem    | 空        |
+| ssl_client_cert_path | 客户端证书 PEM 路径；MongoDB 使用证书和私钥合并的 PEM 文件；MSSQL 不支持                         | /etc/ssl/client.crt      | 空        |
+| ssl_client_key_path  | 客户端私钥 PEM 路径；为空时从 ssl_client_cert_path 指定的合并 PEM 读取；MongoDB 必须使用合并文件 | /etc/ssl/client.key      | 空        |
+| ddl_conflict_policy  | DDL 冲突策略：`interrupt` 或 `ignore`                                                            | interrupt                | interrupt |
 
 元数据中心 URL 必须与 extractor URL 及实际目标端 URL 不同。
 

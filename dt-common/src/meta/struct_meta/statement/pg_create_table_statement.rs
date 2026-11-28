@@ -2,6 +2,7 @@ use anyhow::bail;
 
 use crate::config::config_enums::DbType;
 use crate::error::DtError;
+use crate::filter::DtFilter;
 use crate::meta::ddl_meta::ddl_parser::DdlParser;
 use crate::meta::ddl_meta::ddl_statement::DdlStatement;
 use crate::meta::struct_meta::statement::struct_statement::{StructKey, StructKeyType};
@@ -16,7 +17,6 @@ use crate::meta::struct_meta::structure::{
     structure_type::StructureType,
     table::Table,
 };
-use crate::rdb_filter::RdbFilter;
 
 #[derive(Debug, Clone)]
 pub struct PgCreateTableStatement {
@@ -63,17 +63,21 @@ impl PgCreateTableStatement {
         }
     }
 
-    pub fn to_sqls(&mut self, filter: &RdbFilter) -> anyhow::Result<Vec<(StructKey, String)>> {
+    pub fn to_sqls(&mut self, filter: &DtFilter) -> anyhow::Result<Vec<(StructKey, String)>> {
         let mut sqls = Vec::new();
 
         if !filter.filter_structure(&StructureType::Table) {
             for i in self.sequences.iter() {
-                let key =
-                    StructKey::new(StructKeyType::Sequence, [&i.schema_name, &i.sequence_name]);
+                let key = StructKey::new(
+                    DbType::Pg,
+                    StructKeyType::Sequence,
+                    [&i.schema_name, &i.sequence_name],
+                );
                 sqls.push((key, Self::sequence_to_sql(i)));
             }
 
             let key = StructKey::new(
+                DbType::Pg,
                 StructKeyType::Table,
                 [&self.table.schema_name, &self.table.table_name],
             );
@@ -81,6 +85,7 @@ impl PgCreateTableStatement {
 
             for i in self.sequence_owners.iter() {
                 let key = StructKey::new(
+                    DbType::Pg,
                     StructKeyType::SequenceOwner,
                     [&i.schema_name, &i.table_name, &i.sequence_name],
                 );
@@ -89,6 +94,7 @@ impl PgCreateTableStatement {
 
             for i in self.column_comments.iter() {
                 let key = StructKey::new(
+                    DbType::Pg,
                     StructKeyType::ColumnComment,
                     [&i.schema_name, &i.table_name, &i.column_name],
                 );
@@ -96,8 +102,11 @@ impl PgCreateTableStatement {
             }
 
             for i in self.table_comments.iter() {
-                let key =
-                    StructKey::new(StructKeyType::TableComment, [&i.schema_name, &i.table_name]);
+                let key = StructKey::new(
+                    DbType::Pg,
+                    StructKeyType::TableComment,
+                    [&i.schema_name, &i.table_name],
+                );
                 sqls.push((key, Self::comment_to_sql(i)));
             }
         }
@@ -117,6 +126,7 @@ impl PgCreateTableStatement {
             }
 
             let key = StructKey::new(
+                DbType::Pg,
                 StructKeyType::Constraint,
                 [&i.schema_name, &i.table_name, &i.constraint_name],
             );
@@ -138,6 +148,7 @@ impl PgCreateTableStatement {
             }
 
             let key = StructKey::new(
+                DbType::Pg,
                 StructKeyType::Index,
                 [&i.schema_name, &i.table_name, &i.index_name],
             );

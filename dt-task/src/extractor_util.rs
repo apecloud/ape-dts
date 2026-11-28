@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{bail, Context};
+use dt_common::router::DtRouter;
 use dt_common::{
     config::{
         config_enums::{CheckMode, DbType, ExtractType, SinkType, TaskKind},
@@ -17,15 +18,17 @@ use dt_common::{
     meta::{
         avro::avro_converter::AvroConverter,
         dt_queue::DtQueue,
-        mssql::{mssql_meta_manager::MssqlMetaManager, MSSQL_DEFAULT_SCHEMA},
+        mssql::{
+            mssql_connection_pool::MssqlConnectionPool, mssql_meta_manager::MssqlMetaManager,
+            MSSQL_DEFAULT_SCHEMA,
+        },
         mysql::mysql_meta_manager::MysqlMetaManager,
         pg::pg_meta_manager::PgMetaManager,
+        position::Progress,
         rdb_meta_manager::RdbMetaManager,
         redis::redis_statistic_type::RedisStatisticType,
-        syncer::Syncer,
     },
     monitor::task_monitor_handle::TaskMonitorHandle,
-    rdb_filter::RdbFilter,
     time_filter::TimeFilter,
     utils::{redis_util::RedisUtil, sql_util::SqlUtil},
 };
@@ -40,7 +43,10 @@ use dt_connector::{
             mongo_snapshot_extractor::MongoSnapshotExtractor,
             mongo_struct_extractor::MongoStructExtractor,
         },
-        mssql::mssql_snapshot_extractor::{MssqlSnapshotExtractor, MssqlSnapshotShared},
+        mssql::{
+            mssql_snapshot_extractor::{MssqlSnapshotExtractor, MssqlSnapshotShared},
+            mssql_struct_extractor::MssqlStructExtractor,
+        },
         mysql::{
             mysql_cdc_extractor::MysqlCdcExtractor,
             mysql_check_extractor::MysqlCheckExtractor,
@@ -62,7 +68,6 @@ use dt_connector::{
         },
         resumer::recovery::Recovery,
     },
-    rdb_router::RdbRouter,
     Extractor,
 };
 use serde::{Deserialize, Serialize};
@@ -110,11 +115,11 @@ impl ExtractorUtil {
         extractor_client: ConnClient,
         buffer: Arc<DtQueue>,
         shut_down: Arc<AtomicBool>,
-        syncer: Arc<Mutex<Syncer>>,
+        progress: Arc<Mutex<Progress>>,
         monitor: TaskMonitorHandle,
         monitor_task_id: String,
         data_marker: Option<DataMarker>,
-        router: Option<RdbRouter>,
+        router: Option<DtRouter>,
         recovery: Option<Arc<dyn Recovery + Send + Sync>>,
     ) -> anyhow::Result<Box<dyn Extractor + Send>> {
         let base_extractor = BaseExtractor {
@@ -128,7 +133,7 @@ impl ExtractorUtil {
             time_filter: TimeFilter::default(),
         };
 
-        let filter = RdbFilter::from_config(&config.filter, &config.extractor_basic.db_type)?;
+        let filter = config.build_filter()?;
 
         let extractor: Box<dyn Extractor + Send> = match extractor_config.to_owned() {
             ExtractorConfig::MysqlSnapshot {
@@ -258,7 +263,7 @@ impl ExtractorUtil {
                     heartbeat_tb,
                     keepalive_idle_secs,
                     keepalive_interval_secs,
-                    syncer,
+                    progress,
                     base_extractor,
                     extract_state,
                     gtid_enabled,
@@ -394,7 +399,7 @@ impl ExtractorUtil {
                     pub_name,
                     start_lsn,
                     recreate_slot_if_exists,
-                    syncer,
+                    progress,
                     keepalive_interval_secs,
                     heartbeat_interval_secs,
                     heartbeat_tb,
@@ -461,7 +466,7 @@ impl ExtractorUtil {
                     heartbeat_interval_secs,
                     heartbeat_tb,
                     use_raw_document: matches!(config.sinker, SinkerConfig::Mongo { .. }),
-                    syncer,
+                    progress,
                     recovery,
                 };
                 Box::new(extractor)
@@ -554,6 +559,21 @@ impl ExtractorUtil {
                 Box::new(extractor)
             }
 
+            ExtractorConfig::MssqlStruct { dbs, .. } => {
+                let connection_pool = match extractor_client {
+                    ConnClient::Mssql(connection_pool) => connection_pool,
+                    _ => bail!(DtError::MissingSourceClient),
+                };
+                let extractor = MssqlStructExtractor {
+                    base_extractor,
+                    extract_state,
+                    connection_pool,
+                    dbs,
+                    filter,
+                };
+                Box::new(extractor)
+            }
+
             ExtractorConfig::RedisSnapshot {
                 url,
                 connection_auth,
@@ -569,7 +589,7 @@ impl ExtractorUtil {
                         url,
                         connection_auth,
                         repl_port,
-                        syncer,
+                        progress,
                         filter,
                         base_extractor,
                         extract_state,
@@ -584,7 +604,7 @@ impl ExtractorUtil {
 
                 let extractor = RedisPsyncExtractor {
                     conn: RedisClient::new(&url, &connection_auth).await?,
-                    syncer,
+                    progress,
                     repl_port,
                     filter,
                     base_extractor,
@@ -657,7 +677,7 @@ impl ExtractorUtil {
                         keepalive_interval_secs,
                         heartbeat_interval_secs,
                         heartbeat_key,
-                        syncer,
+                        progress,
                         filter,
                         base_extractor,
                         extract_state,
@@ -674,7 +694,7 @@ impl ExtractorUtil {
                     keepalive_interval_secs,
                     heartbeat_interval_secs,
                     heartbeat_key,
-                    syncer,
+                    progress,
                     repl_port,
                     now_db_id,
                     filter,
@@ -710,7 +730,7 @@ impl ExtractorUtil {
                         keepalive_interval_secs,
                         heartbeat_interval_secs,
                         heartbeat_key,
-                        syncer,
+                        progress,
                         filter,
                         base_extractor,
                         extract_state,
@@ -722,7 +742,7 @@ impl ExtractorUtil {
 
                 let extractor = RedisPsyncExtractor {
                     conn: RedisClient::new(&url, &connection_auth).await?,
-                    syncer,
+                    progress,
                     repl_port,
                     filter,
                     base_extractor,
@@ -772,7 +792,7 @@ impl ExtractorUtil {
                     offset,
                     ack_interval_secs,
                     avro_converter,
-                    syncer,
+                    progress,
                     base_extractor,
                     extract_state,
                     recovery,
@@ -811,15 +831,14 @@ impl ExtractorUtil {
                 Some(RdbMetaManager::from_pg(meta_manager))
             }
             DbType::Mssql => {
-                let connection_pool =
-                    dt_common::meta::mssql::mssql_connection_pool::MssqlConnectionPool::from_config(
-                        extractor_url,
-                        connection_auth,
-                        task_config.extractor_basic.app_name.as_deref(),
-                        1,
-                        task_config.extractor_basic.connection_timeout_secs,
-                    )
-                    .await?;
+                let connection_pool = MssqlConnectionPool::from_config(
+                    extractor_url,
+                    connection_auth,
+                    task_config.extractor_basic.app_name.as_deref(),
+                    1,
+                    task_config.extractor_basic.connection_timeout_secs,
+                )
+                .await?;
                 let meta_manager = MssqlMetaManager::new(connection_pool).await?;
                 Some(RdbMetaManager::from_mssql(meta_manager))
             }

@@ -8,7 +8,7 @@ use crate::meta::struct_meta::structure::{
     structure_type::StructureType,
     table::Table,
 };
-use crate::{config::config_enums::DbType, rdb_filter::RdbFilter};
+use crate::{config::config_enums::DbType, filter::DtFilter};
 
 #[derive(Debug, Clone)]
 pub struct MysqlCreateTableStatement {
@@ -33,11 +33,12 @@ impl MysqlCreateTableStatement {
         }
     }
 
-    pub fn to_sqls(&mut self, filter: &RdbFilter) -> anyhow::Result<Vec<(StructKey, String)>> {
+    pub fn to_sqls(&mut self, filter: &DtFilter) -> anyhow::Result<Vec<(StructKey, String)>> {
         let mut sqls = Vec::new();
 
         if !filter.filter_structure(&StructureType::Table) {
             let key = StructKey::new(
+                DbType::Mysql,
                 StructKeyType::Table,
                 [&self.table.database_name, &self.table.table_name],
             );
@@ -68,6 +69,7 @@ impl MysqlCreateTableStatement {
                     }
                     _ => {
                         let standalone_key = StructKey::new(
+                            DbType::Mysql,
                             StructKeyType::Index,
                             [&i.database_name, &i.table_name, &i.index_name],
                         );
@@ -77,6 +79,7 @@ impl MysqlCreateTableStatement {
             }
             if !idx_appends.is_empty() {
                 let key = StructKey::new(
+                    DbType::Mysql,
                     StructKeyType::Index,
                     [&self.indexes[0].database_name, &self.indexes[0].table_name],
                 );
@@ -95,6 +98,7 @@ impl MysqlCreateTableStatement {
         if !filter.filter_structure(&StructureType::Constraint) {
             for i in self.constraints.iter() {
                 let key = StructKey::new(
+                    DbType::Mysql,
                     StructKeyType::Constraint,
                     [&i.database_name, &i.table_name, &i.constraint_name],
                 );
@@ -247,9 +251,11 @@ impl MysqlCreateTableStatement {
         index
             .columns
             .iter()
-            .filter(|x| !x.column_name.is_empty())
+            .filter(|x| x.expression.is_some() || !x.column_name.is_empty())
             .map(|x| {
-                if let Some(prefix_length) = x.prefix_length {
+                if let Some(expression) = &x.expression {
+                    format!("({})", expression)
+                } else if let Some(prefix_length) = x.prefix_length {
                     format!("`{}`({})", x.column_name, prefix_length)
                 } else {
                     format!("`{}`", x.column_name)

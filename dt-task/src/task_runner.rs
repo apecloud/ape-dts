@@ -11,6 +11,8 @@ use async_mutex::Mutex as AsyncMutex;
 use chrono::Local;
 #[cfg(feature = "metrics")]
 use dt_common::monitor::prometheus_metrics::PrometheusMetrics;
+use dt_common::rid;
+use dt_common::router::DtRouter;
 use dt_common::{
     config::{
         checker_config::CheckerConfig,
@@ -22,11 +24,19 @@ use dt_common::{
         task_config::TaskConfig,
     },
     error::{DtError, DtOptionExt, DtResultExt, EndpointRole, Stage},
+    filter::DtFilter,
     limiter::buffer_limiter::BufferLimiter,
     log_error,
     log_filter::parse_size_limit,
-    log_finished, log_info, log_warn,
-    meta::{dt_queue::DtQueue, position::Position, row_type::RowType, syncer::Syncer},
+    log_finished, log_info, log_summary, log_warn,
+    meta::{
+        dt_queue::DtQueue,
+        mssql::mssql_connection_pool::MssqlConnectionPool,
+        mysql::mysql_meta_manager::MysqlMetaManager,
+        pg::pg_meta_manager::PgMetaManager,
+        position::{aggregator::position_aggregator, Progress},
+        row_type::RowType,
+    },
     monitor::{
         runtime_trace_monitor::RuntimeTraceMonitor,
         task_metrics::TaskMetricsType,
@@ -34,7 +44,6 @@ use dt_common::{
         task_monitor_handle::TaskMonitorHandle,
         FlushableMonitor,
     },
-    rdb_filter::RdbFilter,
     runtime_trace,
     utils::sql_util::SqlUtil,
 };
@@ -47,7 +56,6 @@ use dt_connector::{
     },
     data_marker::DataMarker,
     extractor::resumer::{recorder::Recorder, recovery::Recovery},
-    rdb_router::RdbRouter,
     sinker::base_sinker::BaseSinker,
     Extractor, Sinker,
 };
@@ -79,7 +87,7 @@ pub struct TaskInfo {
 pub struct TaskRunner {
     task_type: Option<TaskType>,
     config: TaskConfig,
-    filter: RdbFilter,
+    filter: DtFilter,
     task_monitor: Arc<TaskMonitor>,
     #[cfg(feature = "metrics")]
     prometheus_metrics: Arc<PrometheusMetrics>,
@@ -122,7 +130,7 @@ impl TaskRunner {
         let task_monitor = Arc::new(TaskMonitor::new(task_type, prometheus_metrics.clone()));
 
         Ok(Self {
-            filter: RdbFilter::from_config(&config.filter, &config.extractor_basic.db_type)?,
+            filter: config.build_filter()?,
             config,
             task_monitor,
             #[cfg(feature = "metrics")]
@@ -148,9 +156,7 @@ impl TaskRunner {
             &self.task_type
         );
 
-        let db_type = &self.config.extractor_basic.db_type;
-        let router =
-            Arc::new(RdbRouter::from_config(&self.config.router, db_type).stage(Stage::Bootstrap)?);
+        let router = Arc::new(self.config.build_router().stage(Stage::Bootstrap)?);
         let (recorder, recovery, checker_state_store) = match &self.task_type {
             Some(task_type) => TaskUtil::build_resumer(
                 task_type.to_owned(),
@@ -229,7 +235,7 @@ impl TaskRunner {
                 }
                 summary.sort_tables();
                 if let Some(log) = to_json_line(&*summary) {
-                    dt_common::log_summary!("{}", log);
+                    log_summary!("{}", log);
                 }
             }
         }
@@ -386,7 +392,7 @@ impl TaskRunner {
         extractor_config: ExtractorConfig,
         extractor_client: ConnClient,
         sinker_client: ConnClient,
-        router: Arc<Option<RdbRouter>>,
+        router: Arc<Option<DtRouter>>,
         recorder: Option<Arc<dyn Recorder + Send + Sync>>,
         recovery: Option<Arc<dyn Recovery + Send + Sync>>,
         check_summary: Option<Arc<AsyncMutex<CheckSummaryLog>>>,
@@ -413,11 +419,9 @@ impl TaskRunner {
         ));
 
         let shut_down = Arc::new(AtomicBool::new(false));
-        let syncer = Arc::new(Mutex::new(Syncer {
-            received_position: Position::None,
-            committed_position: Position::None,
-            committed_positions: HashMap::new(),
-        }));
+        let progress = Arc::new(Mutex::new(Progress::new(position_aggregator(
+            &self.config.extractor_basic.db_type,
+        ))));
 
         let (extractor_data_marker, sinker_data_marker) = if let Some(data_marker_config) =
             &self.config.data_marker
@@ -461,7 +465,7 @@ impl TaskRunner {
             extractor_client.clone(),
             buffer.clone(),
             shut_down.clone(),
-            syncer.clone(),
+            progress.clone(),
             extractor_monitor_handle,
             task_id.clone(),
             extractor_data_marker,
@@ -530,7 +534,7 @@ impl TaskRunner {
             .create_pipeline(
                 buffer,
                 shut_down.clone(),
-                syncer,
+                progress,
                 sinkers,
                 pipeline_monitor_handle.clone(),
                 rw_sinker_data_marker.clone(),
@@ -758,7 +762,7 @@ impl TaskRunner {
         &self,
         buffer: Arc<DtQueue>,
         shut_down: Arc<AtomicBool>,
-        syncer: Arc<Mutex<Syncer>>,
+        progress: Arc<Mutex<Progress>>,
         sinkers: Vec<Arc<AsyncMutex<Box<dyn Sinker + Send>>>>,
         monitor: TaskMonitorHandle,
         data_marker: Option<Arc<RwLock<DataMarker>>>,
@@ -785,7 +789,7 @@ impl TaskRunner {
             shut_down,
             checkpoint_interval_secs: self.config.pipeline.checkpoint_interval_secs,
             batch_sink_interval_secs: self.config.pipeline.batch_sink_interval_secs,
-            syncer,
+            progress,
             monitor,
             pending_snapshot_finished: HashMap::new(),
             data_marker,
@@ -893,12 +897,13 @@ impl TaskRunner {
             extractor_config,
             ExtractorConfig::MysqlStruct { .. }
                 | ExtractorConfig::PgStruct { .. }
+                | ExtractorConfig::MssqlStruct { .. }
                 | ExtractorConfig::MongoStruct { .. }
         );
 
         if is_struct_task {
-            let filter = RdbFilter::from_config(&self.config.filter, &checker_db_type)?;
-            let router = RdbRouter::from_config(&self.config.router, &checker_db_type)?;
+            let filter = self.config.build_filter()?;
+            let router = self.config.build_router()?;
             let checker = match checker_db_type {
                 DbType::Mysql => {
                     let conn_pool = TaskUtil::create_mysql_conn_pool(
@@ -913,6 +918,7 @@ impl TaskRunner {
                     StructCheckerHandle::new(
                         checker_db_type,
                         Some(conn_pool),
+                        None,
                         None,
                         filter,
                         router,
@@ -937,6 +943,7 @@ impl TaskRunner {
                         checker_db_type,
                         None,
                         Some(conn_pool),
+                        None,
                         filter,
                         router,
                         cfg.output.output_revise_sql,
@@ -946,6 +953,55 @@ impl TaskRunner {
                         monitor.clone(),
                         task_id.to_string(),
                     )
+                }
+                DbType::Mssql => {
+                    let conn_pool = MssqlConnectionPool::from_config(
+                        &checker_url,
+                        &checker_auth,
+                        checker_target.app_name.as_deref(),
+                        max_connections,
+                        checker_target.connection_timeout_secs,
+                    )
+                    .await?;
+                    StructCheckerHandle::new(
+                        checker_db_type,
+                        None,
+                        None,
+                        Some(conn_pool),
+                        filter,
+                        router,
+                        cfg.output.output_revise_sql,
+                        retry_interval_secs,
+                        max_retries,
+                        check_summary,
+                        monitor.clone(),
+                        task_id.to_string(),
+                    )
+                }
+                DbType::Mongo => {
+                    let client = TaskUtil::create_mongo_client(
+                        &checker_url,
+                        &checker_auth,
+                        checker_target.is_direct_connection,
+                        checker_target.app_name,
+                        Some(max_connections),
+                    )
+                    .await?;
+                    StructCheckerHandle::new(
+                        checker_db_type,
+                        None,
+                        None,
+                        None,
+                        filter,
+                        router,
+                        false,
+                        retry_interval_secs,
+                        max_retries,
+                        check_summary,
+                        monitor.clone(),
+                        task_id.to_string(),
+                    )
+                    .with_mongo_client(client)
                 }
                 _ => bail!(
                     "struct check not supported for db_type: {}",
@@ -1004,7 +1060,7 @@ impl TaskRunner {
 
         match checker_db_type {
             DbType::Mysql => {
-                let router = RdbRouter::from_config(&self.config.router, &DbType::Mysql)?;
+                let router = self.config.build_router()?;
                 let extractor_meta_manager =
                     ExtractorUtil::get_extractor_meta_manager(&self.config).await?;
                 let source_checker = self
@@ -1019,11 +1075,7 @@ impl TaskRunner {
                     None,
                 )
                 .await?;
-                let meta_manager =
-                    dt_common::meta::mysql::mysql_meta_manager::MysqlMetaManager::new(
-                        conn_pool.clone(),
-                    )
-                    .await?;
+                let meta_manager = MysqlMetaManager::new(conn_pool.clone()).await?;
                 let checker = MysqlChecker::new(conn_pool, meta_manager);
                 let ctx = build_check_context(
                     extractor_meta_manager,
@@ -1049,7 +1101,7 @@ impl TaskRunner {
                 }
             }
             DbType::Pg => {
-                let router = RdbRouter::from_config(&self.config.router, &DbType::Pg)?;
+                let router = self.config.build_router()?;
                 let extractor_meta_manager =
                     ExtractorUtil::get_extractor_meta_manager(&self.config).await?;
                 let source_checker = self
@@ -1063,9 +1115,7 @@ impl TaskRunner {
                     false,
                 )
                 .await?;
-                let meta_manager =
-                    dt_common::meta::pg::pg_meta_manager::PgMetaManager::new(conn_pool.clone())
-                        .await?;
+                let meta_manager = PgMetaManager::new(conn_pool.clone()).await?;
                 let checker = PgChecker::new(conn_pool, meta_manager);
                 let ctx = build_check_context(
                     extractor_meta_manager,
@@ -1091,7 +1141,7 @@ impl TaskRunner {
                 }
             }
             DbType::Mongo => {
-                let router = RdbRouter::from_config(&self.config.router, &DbType::Mongo)?;
+                let router = self.config.build_router()?;
                 let source_checker = self
                     .create_source_checker(is_cdc_task, enable_sqlx_log)
                     .await?;
@@ -1148,9 +1198,7 @@ impl TaskRunner {
                     None,
                 )
                 .await?;
-                let meta_manager =
-                    dt_common::meta::mysql::mysql_meta_manager::MysqlMetaManager::new(pool.clone())
-                        .await?;
+                let meta_manager = MysqlMetaManager::new(pool.clone()).await?;
                 Box::new(MysqlChecker::new(pool, meta_manager))
             }
             DbType::Pg => {
@@ -1162,8 +1210,7 @@ impl TaskRunner {
                     false,
                 )
                 .await?;
-                let meta_manager =
-                    dt_common::meta::pg::pg_meta_manager::PgMetaManager::new(pool.clone()).await?;
+                let meta_manager = PgMetaManager::new(pool.clone()).await?;
                 Box::new(PgChecker::new(pool, meta_manager))
             }
             DbType::Mongo => {
@@ -1346,8 +1393,12 @@ impl TaskRunner {
 
         // list_schemas returns the existing top-level namespace for each database type. For
         // MSSQL this is the physical database. list_tbs normalizes tables to (db, schema, table).
-        let mut schemas = TaskUtil::list_schemas(&extractor_client, db_type).await?;
-        schemas.retain(|schema| !filter.filter_schema(schema));
+        let mut schemas = Vec::new();
+        for schema in TaskUtil::list_schemas(&extractor_client, db_type).await? {
+            if !filter.filter(rid!(schema))? {
+                schemas.push(schema);
+            }
+        }
         if schemas.is_empty() && is_snapshot_task {
             log_warn!("no schemas to extract");
             return Ok(TaskInfo {
@@ -1408,6 +1459,22 @@ impl TaskRunner {
                     no_snapshot_data: false,
                 })
             }
+            ExtractorConfig::MssqlStruct {
+                url,
+                connection_auth,
+                db_batch_size,
+                ..
+            } => {
+                return Ok(TaskInfo {
+                    extractor_config: ExtractorConfig::MssqlStruct {
+                        url: url.clone(),
+                        connection_auth: connection_auth.clone(),
+                        dbs: schemas,
+                        db_batch_size: *db_batch_size,
+                    },
+                    no_snapshot_data: false,
+                })
+            }
             ExtractorConfig::MongoStruct {
                 url,
                 connection_auth,
@@ -1456,7 +1523,12 @@ impl TaskRunner {
                     }
                 }
 
-                if filter.filter_event_with_db(&db, &schema, &tb, &RowType::Insert) {
+                let id = if db_type == &DbType::Mssql {
+                    rid!(db, schema, tb)
+                } else {
+                    rid!(schema, tb)
+                };
+                if filter.filter_event(&id, &RowType::Insert)? {
                     log_info!(
                         "db: {}, schema: {}, tb: {}, insert events filtered",
                         db,

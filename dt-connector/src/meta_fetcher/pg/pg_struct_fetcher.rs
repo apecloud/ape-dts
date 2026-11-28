@@ -23,22 +23,23 @@ use dt_common::meta::struct_meta::{
         user_defined::{PgUdf, PgUdt, PgUdtType},
     },
 };
+use dt_common::rid;
 use dt_common::{
     config::{config_enums::DbType, config_token_parser::ConfigTokenParser},
     error::{DtError, DtOptionExt},
     log_error, log_info, log_warn,
-    rdb_filter::RdbFilter,
     utils::sql_util::SqlUtil,
 };
 use futures::TryStreamExt;
 use sqlx::{postgres::PgRow, Pool, Postgres, Row};
 
 use super::pg_struct_check_fetcher::PgStructCheckFetcher;
+use crate::rdb_struct_filter::RdbStructFilter;
 
 pub struct PgStructFetcher {
     pub conn_pool: Pool<Postgres>,
     pub schemas: HashSet<String>,
-    pub filter: Option<RdbFilter>,
+    pub filter: RdbStructFilter,
     pub allow_missing_schemas: bool,
 }
 
@@ -134,7 +135,7 @@ impl PgStructFetcher {
             let lanname = Self::get_str_with_null(&row, "lanname")?;
             let create_statement = Self::get_str_with_null(&row, "create_statement")?;
 
-            if !self.schemas.contains(&schema_name) || self.filter_schema(&schema_name) {
+            if !self.schemas.contains(&schema_name) || self.filter_schema(&schema_name)? {
                 continue;
             }
 
@@ -276,7 +277,7 @@ impl PgStructFetcher {
                 maximum_value: row.get("maximum_value"),
                 cycle_option: Self::get_str_with_null(&row, "cycle_option")?,
             };
-            self.push_to_results(&mut results, &sequence_schema, &table_name, sequence);
+            self.push_to_results(&mut results, &sequence_schema, &table_name, sequence)?;
         }
 
         Ok(results)
@@ -443,7 +444,7 @@ impl PgStructFetcher {
                 table_name: table_name.clone(),
                 column_name: Self::get_str_with_null(&row, "column_name")?,
             };
-            self.push_to_results(&mut results, &schema_name, &table_name, sequence_owner);
+            self.push_to_results(&mut results, &schema_name, &table_name, sequence_owner)?;
         }
 
         Ok(results)
@@ -502,7 +503,9 @@ impl PgStructFetcher {
                 Self::get_str_with_null(&row, "table_name")?,
             );
 
-            if !self.schemas.contains(&table_schema) || self.filter_tb(&table_schema, &table_name) {
+            if !self.schemas.contains(&table_schema)
+                || self.filter_tb(&table_schema, &table_name)?
+            {
                 continue;
             }
 
@@ -654,7 +657,7 @@ impl PgStructFetcher {
                 &constraint.schema_name.clone(),
                 &table_name,
                 constraint,
-            );
+            )?;
         }
 
         Ok(results)
@@ -712,7 +715,7 @@ impl PgStructFetcher {
                 definition,
                 ..Default::default()
             };
-            self.push_to_results(&mut results, &index.schema_name.clone(), &table_name, index);
+            self.push_to_results(&mut results, &index.schema_name.clone(), &table_name, index)?;
         }
 
         Ok(results)
@@ -769,7 +772,7 @@ impl PgStructFetcher {
                 column_name: String::new(),
                 comment: Self::get_str_with_null(&row, "description")?,
             };
-            self.push_to_results(&mut results, &schema_name, &table_name, comment);
+            self.push_to_results(&mut results, &schema_name, &table_name, comment)?;
         }
 
         Ok(results)
@@ -831,7 +834,7 @@ impl PgStructFetcher {
                 column_name,
                 comment: Self::get_str_with_null(&row, "comment")?,
             };
-            self.push_to_results(&mut results, &schema_name, &table_name, comment);
+            self.push_to_results(&mut results, &schema_name, &table_name, comment)?;
         }
 
         Ok(results)
@@ -956,12 +959,16 @@ impl PgStructFetcher {
             let schema_name = Self::get_str_with_null(&row, "schema_name")?;
             let grantee = Self::get_str_with_null(&row, "grantee")?;
 
-            if !self.schemas.contains(&schema_name) || self.filter_schema(schema_name.as_str()) {
+            if !self.schemas.contains(&schema_name) || self.filter_schema(schema_name.as_str())? {
                 continue;
             }
 
             results.push(PgPrivilege {
-                key: StructKey::new(StructKeyType::RbacPrivilegeSchema, [schema_name, grantee]),
+                key: StructKey::new(
+                    DbType::Pg,
+                    StructKeyType::RbacPrivilegeSchema,
+                    [schema_name, grantee],
+                ),
                 origin: grant_command,
             });
         }
@@ -1000,12 +1007,13 @@ impl PgStructFetcher {
             let is_grantable = Self::get_str_with_null(&row, "is_grantable")?;
             let grant_command = Self::get_str_with_null(&row, "grant_command")?;
 
-            if !self.schemas.contains(&schema_name) || self.filter_tb(&schema_name, &table_name) {
+            if !self.schemas.contains(&schema_name) || self.filter_tb(&schema_name, &table_name)? {
                 continue;
             }
 
             results.push(PgPrivilege {
                 key: StructKey::new(
+                    DbType::Pg,
                     StructKeyType::RbacPrivilegeTable,
                     [schema_name, table_name, grantee, is_grantable],
                 ),
@@ -1055,7 +1063,7 @@ impl PgStructFetcher {
             let schema_name = Self::get_str_with_null(&row, "table_schema")?;
             let table_name = Self::get_str_with_null(&row, "table_name")?;
 
-            if !self.schemas.contains(&schema_name) || self.filter_tb(&schema_name, &table_name) {
+            if !self.schemas.contains(&schema_name) || self.filter_tb(&schema_name, &table_name)? {
                 continue;
             }
 
@@ -1098,6 +1106,7 @@ impl PgStructFetcher {
 
                 results.push(PgPrivilege {
                     key: StructKey::new(
+                        DbType::Pg,
                         StructKeyType::RbacPrivilegeColumn,
                         [
                             schema.as_str(),
@@ -1189,6 +1198,7 @@ impl PgStructFetcher {
 
             results.push(PgPrivilege {
                 key: StructKey::new(
+                    DbType::Pg,
                     StructKeyType::RbacPrivilegeSequence,
                     [schema, sequence, grantee, is_grantable],
                 ),
@@ -1235,7 +1245,7 @@ impl PgStructFetcher {
             let typ_name = Self::get_str_with_null(&row, "typname")?;
             let create_statement = Self::get_str_with_null(&row, "create_enum_sql")?;
 
-            if !self.schemas.contains(&schema_name) || self.filter_schema(&schema_name) {
+            if !self.schemas.contains(&schema_name) || self.filter_schema(&schema_name)? {
                 continue;
             }
 
@@ -1295,7 +1305,7 @@ impl PgStructFetcher {
             let typ_name = Self::get_str_with_null(&row, "typname")?;
             let create_statement = Self::get_str_with_null(&row, "create_composite_sql")?;
 
-            if !self.schemas.contains(&schema_name) || self.filter_schema(&schema_name) {
+            if !self.schemas.contains(&schema_name) || self.filter_schema(&schema_name)? {
                 continue;
             }
 
@@ -1356,7 +1366,7 @@ impl PgStructFetcher {
             let typ_name = Self::get_str_with_null(&row, "type_name")?;
             let create_statement = Self::get_str_with_null(&row, "create_statement")?;
 
-            if !self.schemas.contains(&schema_name) || self.filter_schema(&schema_name) {
+            if !self.schemas.contains(&schema_name) || self.filter_schema(&schema_name)? {
                 continue;
             }
 
@@ -1403,7 +1413,7 @@ impl PgStructFetcher {
             let typ_name = Self::get_str_with_null(&row, "typname")?;
             let create_statement = Self::get_str_with_null(&row, "create_domain_sql")?;
 
-            if !self.schemas.contains(&schema_name) || self.filter_schema(&schema_name) {
+            if !self.schemas.contains(&schema_name) || self.filter_schema(&schema_name)? {
                 continue;
             }
 
@@ -1498,18 +1508,12 @@ impl PgStructFetcher {
         (String::new(), String::new())
     }
 
-    fn filter_tb(&mut self, schema: &str, tb: &str) -> bool {
-        if let Some(filter) = &mut self.filter {
-            return filter.filter_tb(schema, tb);
-        }
-        false
+    fn filter_tb(&mut self, schema: &str, tb: &str) -> anyhow::Result<bool> {
+        self.filter.filter(rid!(schema, tb))
     }
 
-    fn filter_schema(&mut self, schema: &str) -> bool {
-        if let Some(filter) = &mut self.filter {
-            return filter.filter_schema(schema);
-        }
-        false
+    fn filter_schema(&mut self, schema: &str) -> anyhow::Result<bool> {
+        self.filter.filter(rid!(schema))
     }
 
     fn push_to_results<T>(
@@ -1518,9 +1522,9 @@ impl PgStructFetcher {
         schema_name: &str,
         table_name: &str,
         item: T,
-    ) {
-        if !self.schemas.contains(schema_name) || self.filter_tb(schema_name, table_name) {
-            return;
+    ) -> anyhow::Result<()> {
+        if !self.schemas.contains(schema_name) || self.filter_tb(schema_name, table_name)? {
+            return Ok(());
         }
 
         let key = (schema_name.into(), table_name.into());
@@ -1529,6 +1533,7 @@ impl PgStructFetcher {
         } else {
             results.insert(key, vec![item]);
         }
+        Ok(())
     }
 
     fn get_result<T>(
