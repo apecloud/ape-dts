@@ -577,7 +577,9 @@ impl TaskMonitor {
                 .map(|r| r.value().clone());
             if let Some(counter) = counter {
                 let statics = counter.statistics_at(now).await;
-                sinker_rt_statistics.get_or_insert_with(WindowCounterStatistics::default).merge(&statics);
+                sinker_rt_statistics
+                    .get_or_insert_with(WindowCounterStatistics::default)
+                    .merge(&statics);
             }
             // sinker rps
             let counter = monitor
@@ -1045,8 +1047,12 @@ mod sinker_worker_tests {
         let task = build_task_monitor();
         let sinker = Arc::new(Monitor::new("sinker", "test", 60, 100, 10));
         task.register("test", vec![(MonitorType::Sinker, sinker.clone())]);
-        sinker.add_batch_counter(CounterType::RtPerQuery, 10, 1).await;
-        sinker.add_batch_counter(CounterType::RtPerQuery, 30, 1).await;
+        sinker
+            .add_batch_counter(CounterType::RtPerQuery, 10, 1)
+            .await;
+        sinker
+            .add_batch_counter(CounterType::RtPerQuery, 30, 1)
+            .await;
 
         let metrics = task.calc().await.unwrap();
         assert_eq!(metrics[&TaskMetricsType::SinkerRtMin].as_u64(), Some(10));
