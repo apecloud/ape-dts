@@ -52,29 +52,23 @@ impl WindowCounterStatistics {
             self.min = 0.into();
             self.max = 0.into();
         }
-        if self.per_second.is_empty() {
+        let mut seconds = self.per_second.values().copied();
+        if let Some(first) = seconds.next() {
+            let mut min = first;
+            let mut max = first;
+            let mut total = first;
+            for value in seconds {
+                min = min.min(value);
+                max = max.max(value);
+                total += value;
+            }
+            self.min_by_sec = min;
+            self.max_by_sec = max;
+            self.avg_by_sec = total / self.per_second.len() as u64;
+        } else {
             self.min_by_sec = 0.into();
             self.max_by_sec = 0.into();
             self.avg_by_sec = 0.into();
-        } else {
-            self.min_by_sec = self
-                .per_second
-                .values()
-                .copied()
-                .reduce(TaskMetricValue::min)
-                .unwrap_or_default();
-            self.max_by_sec = self
-                .per_second
-                .values()
-                .copied()
-                .reduce(TaskMetricValue::max)
-                .unwrap_or_default();
-            let total = self
-                .per_second
-                .values()
-                .copied()
-                .fold(TaskMetricValue::default(), |sum, value| sum + value);
-            self.avg_by_sec = total / self.per_second.len() as u64;
         }
     }
 }
