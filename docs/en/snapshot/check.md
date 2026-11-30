@@ -2,7 +2,7 @@
 
 After data migration, you may want to compare the source and target data row by row and column by column. If the data volume is too large, you can perform a sampled check. Please ensure that the tables to be checked have primary keys/unique keys.
 
-Supports comparison for MySQL, PostgreSQL, MongoDB, and [standalone Redis checks](../tutorial/redis_to_redis.md#check-data-after-migration). Redis checks compare both key sets, values, and key expiration; they do not require primary keys.
+Supports comparison for MySQL, PostgreSQL, MongoDB and Redis.
 
 Snapshot and inline CDC checks support sampling via `[checker].sample_percent`.
 For standalone MySQL/PostgreSQL/MongoDB snapshot check, `sample_percent` is applied during extraction
@@ -12,8 +12,6 @@ available, extraction reads the full source stream. This sampling is source-side
 key-hash based or random. Inline snapshot check and inline CDC check write all rows/changes first,
 then apply deterministic checker-side key-hash sampling before target fetch. Rows/changes with the
 same key are sampled consistently.
-Redis snapshot checks read the complete source RDB and sample comparisons using a stable DB/key hash;
-forward comparisons and the target reverse scan use the same sampling rule.
 
 Data check is documented in three flows:
 

@@ -5,8 +5,6 @@ use std::{
 
 use anyhow::{anyhow, bail};
 use async_trait::async_trait;
-use dt_common::rid;
-use dt_common::utils::sql_util::MYSQL_ESCAPE;
 use dt_common::{
     config::config_enums::{DbType, RdbParallelType},
     error::{DtError, DtErrorContextExt, DtOptionExt, Stage},
@@ -25,8 +23,8 @@ use dt_common::{
         rdb_tb_meta::SortDirection,
         row_data::RowData,
     },
-    quote_mysql,
-    utils::serialize_util::SerializeUtil,
+    quote_mysql, rid,
+    utils::{serialize_util::SerializeUtil, sql_util::MYSQL_ESCAPE},
 };
 use futures::TryStreamExt;
 use quote_mysql as quote;

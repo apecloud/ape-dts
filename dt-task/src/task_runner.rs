@@ -45,7 +45,7 @@ use dt_common::{
         FlushableMonitor,
     },
     runtime_trace,
-    utils::sql_util::SqlUtil,
+    utils::{redis_util::RedisEndpoint, sql_util::SqlUtil},
 };
 use dt_connector::{
     checker::base_checker::CheckContext,
@@ -1059,41 +1059,6 @@ impl TaskRunner {
             };
 
         match checker_db_type {
-            DbType::Redis => {
-                let source_config = &self.config.extractor_basic;
-                let source = dt_connector::checker::redis_checker::RedisCheckEndpoint::new(
-                    &source_config.url,
-                    &source_config.connection_auth,
-                    self.config.extractor.is_cluster(),
-                )
-                .await?;
-                let target = dt_connector::checker::redis_checker::RedisCheckEndpoint::new(
-                    &checker_url,
-                    &checker_auth,
-                    checker_target.is_cluster,
-                )
-                .await?;
-                let router = self.config.build_router()?;
-                let SinkerConfig::Redis {
-                    ttl_tolerance_ms, ..
-                } = &self.config.sinker
-                else {
-                    bail!(DtError::invalid_config(
-                        "Redis checker requires a Redis sinker configuration"
-                    ));
-                };
-                let checker = dt_connector::checker::redis_checker::RedisChecker::new(
-                    source,
-                    target,
-                    self.config.build_filter()?,
-                    router,
-                    cfg,
-                    *ttl_tolerance_ms,
-                    build_check_context(None, None, None, false),
-                )
-                .await?;
-                Ok(Some(CheckerHandle::Direct(checker.into())))
-            }
             DbType::Mysql => {
                 let router = self.config.build_router()?;
                 let extractor_meta_manager =
@@ -1206,6 +1171,29 @@ impl TaskRunner {
                         "MongoChecker",
                     ))))
                 }
+            }
+            DbType::Redis => {
+                let target =
+                    RedisEndpoint::new(&checker_url, &checker_auth, checker_target.is_cluster)
+                        .await?;
+                let router = self.config.build_router()?;
+                let SinkerConfig::Redis {
+                    ttl_tolerance_ms, ..
+                } = &self.config.sinker
+                else {
+                    bail!(DtError::invalid_config(
+                        "Redis checker requires a Redis sinker configuration"
+                    ));
+                };
+                let checker = dt_connector::checker::redis_checker::RedisChecker::new(
+                    target,
+                    self.config.build_filter()?,
+                    router,
+                    cfg,
+                    *ttl_tolerance_ms,
+                    build_check_context(None, None, None, false),
+                )?;
+                Ok(Some(CheckerHandle::Direct(checker.into())))
             }
             _ => bail!(DtError::invalid_config(format!(
                 "checker is not supported for database type: {checker_db_type}"

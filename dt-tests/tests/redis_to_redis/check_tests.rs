@@ -133,13 +133,10 @@ mod test {
         else {
             panic!("expected Redis")
         };
-        let mut target = dt_connector::checker::redis_checker::RedisCheckEndpoint::new(
-            &url,
-            &connection_auth,
-            is_cluster,
-        )
-        .await
-        .unwrap();
+        let mut target =
+            dt_common::utils::redis_util::RedisEndpoint::new(&url, &connection_auth, is_cluster)
+                .await
+                .unwrap();
         let repair = tokio::spawn(async move {
             tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
             target
@@ -186,10 +183,9 @@ mod test {
                     .arg("+select")
                     .arg("+info");
                 if replication {
-                    cmd.arg("-@read")
-                        .arg("+exists")
-                        .arg("+psync")
-                        .arg("+replconf");
+                    cmd.arg("-@read").arg("+psync").arg("+replconf");
+                } else {
+                    cmd.arg("-scan");
                 }
                 cmd.query::<()>(conn).unwrap();
             }

@@ -2,8 +2,7 @@
 
 数据迁移完成后，需要对源数据和目标数据进行逐行逐列比对。如果数据量过大，可以进行抽样校验。请确保需要校验的表具有主键/唯一键。
 
-支持对 MySQL、PostgreSQL、MongoDB 进行比对，以及 [Redis 独立 snapshot 校验](../../en/tutorial/redis_to_redis.md#check-data-after-migration)。
-Redis 比较双向 key 集合、value 和 key 过期时间，不要求主键。
+支持对 MySQL、PostgreSQL、MongoDB、Redis 进行比对。
 
 全量校验和 inline CDC check 支持通过 `[checker].sample_percent` 进行抽样。
 Standalone MySQL/PostgreSQL/MongoDB snapshot check 会在抽取阶段、进入后续 checker 前应用
@@ -12,8 +11,6 @@ Standalone MySQL/PostgreSQL/MongoDB snapshot check 会在抽取阶段、进入�
 stream。该抽样是源端 Top-N limit，不是 key hash 抽样，也不是随机抽样。Inline snapshot check
 和 inline CDC check 会先完整写入行/变更，然后在 checker 目标端 fetch 前进行确定性的 key hash
 抽样；相同 key 的行/变更会保持一致的抽样结果。
-Redis snapshot check 保持源端 RDB 的完整读取，在比较前按 DB/key 的稳定 hash 采样；
-前向比较和目标反向扫描使用相同的采样规则。
 
 数据校验当前按三种形态进行文档说明：
 

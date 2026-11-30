@@ -195,8 +195,8 @@ snapshot-and-CDC，包括集群只加密场景；MongoDB TLS 测试覆盖 `requi
 | sample_percent          | snapshot/CDC 校验的百分比抽样                         | 25    | 空（校验全部行/变更） |
 | recheck_count           | 临时不一致的重试次数                                  | 4     | 0                     |
 | recheck_interval_secs   | 重试间隔（秒）                                        | 5     | 0                     |
-| recheck_queue_size      | 待重试行数上限；Redis 差异外排每批记录数上限          | 10000 | 10000                 |
-| recheck_queue_memory_mb | 待重试数据内存上限；Redis 差异外排每批内存上限（MiB） | 256   | 256                   |
+| recheck_queue_size      | 待重试行数上限          | 10000 | 10000                 |
+| recheck_queue_memory_mb | 待重试数据内存上限（MiB） | 256   | 256                   |
 
 说明：
 
@@ -209,8 +209,7 @@ snapshot-and-CDC，包括集群只加密场景；MongoDB TLS 测试覆盖 `requi
 - Inline snapshot check 支持 MySQL、PostgreSQL、MongoDB 写入目标。
 - inline CDC reconciliation 不使用 `recheck_count` 和 `recheck_interval_secs`。
 - MySQL/PostgreSQL/MongoDB 行数据校验的 retry buffer 达到行数或内存上限时，不会丢弃结果；
-  新发现的不一致会跳过重试并立即输出。Redis 使用这两个配置限制差异外排的每批记录数和内存，
-  重试保留当前输入 batch。详见 [Redis 结果处理](../en/tutorial/redis_to_redis.md#results)。
+  新发现的不一致会跳过重试并立即输出。Redis 重试保留当前输入批次，不使用这两个配置。
 
 ## Standalone 目标示例
 
