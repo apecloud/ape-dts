@@ -887,9 +887,7 @@ impl TaskRunner {
         let standalone_snapshot_check = self
             .task_type
             .is_some_and(|task_type| task_type.is_standalone_snapshot_check());
-        let checker_sample_rate = if standalone_snapshot_check
-            && !matches!(extractor_config, ExtractorConfig::MssqlSnapshot { .. })
-        {
+        let checker_sample_rate = if standalone_snapshot_check {
             None
         } else {
             cfg.sample_percent

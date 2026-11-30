@@ -201,7 +201,7 @@ snapshot-and-CDC，包括集群只加密场景；MongoDB TLS 测试覆盖 `requi
 
 - checker 仅支持 `[pipeline].pipeline_type=basic`。
 - `sample_percent` 有效范围为 `1..=100`，只适用于 snapshot check 和 inline CDC check。
-  Standalone snapshot 对 MySQL、PostgreSQL、MongoDB 源端在抽取阶段采样，对 MSSQL 源端在目标回查前按 key hash 采样；inline snapshot/CDC 会完整写入，再在 fetch 目标数据前按
+  Standalone snapshot 对 MySQL、PostgreSQL、MSSQL、MongoDB 源端在抽取阶段采样；inline snapshot/CDC 会完整写入，再在 fetch 目标数据前按
   key hash 确定性采样。
 - Standalone snapshot check 支持 MySQL、PostgreSQL、MSSQL、MongoDB；standalone struct check
   支持 MySQL、PostgreSQL、MSSQL、MongoDB。

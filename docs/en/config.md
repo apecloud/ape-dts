@@ -214,7 +214,7 @@ Notes:
 
 - Checker tasks support only `[pipeline].pipeline_type=basic`.
 - `sample_percent` accepts `1..=100` and applies only to snapshot checks and inline CDC checks.
-  Standalone snapshot applies sampling during extraction for MySQL, PostgreSQL and MongoDB sources. MSSQL sources use key-hash sampling before target fetch. Inline snapshot/CDC writes every
+  Standalone snapshot applies sampling during extraction for MySQL, PostgreSQL, MSSQL and MongoDB sources. Inline snapshot/CDC writes every
   row/change and applies deterministic key-hash sampling before target fetch.
 - Standalone snapshot check supports MySQL, PostgreSQL, MSSQL, and MongoDB targets. Standalone struct check
   supports MySQL, PostgreSQL, MSSQL, and MongoDB.

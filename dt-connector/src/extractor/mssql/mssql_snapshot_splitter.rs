@@ -75,7 +75,8 @@ impl MssqlSnapshotSplitter {
                 .gen_next_chunk((ColValue::None, ColValue::None))]);
         }
         if self.estimated_row_count == 0 {
-            self.estimated_row_count = self.estimate_row_count(&tb_meta.basic).await?;
+            self.estimated_row_count =
+                Self::estimate_row_count(&self.connection_pool, &tb_meta.basic, None).await?;
         }
         if self.estimated_row_count <= self.batch_size {
             log_debug!(
@@ -124,18 +125,30 @@ impl MssqlSnapshotSplitter {
         self.partition_col.clone()
     }
 
-    async fn estimate_row_count(&mut self, tb_meta: &RdbTbMeta) -> anyhow::Result<u64> {
-        let catalog = Self::catalog_prefix(&tb_meta.db);
-        let mut query = Query::new(format!(
-            "SELECT COALESCE(SUM(CONVERT(bigint, p.rows)), CONVERT(bigint, 0)) AS row_count \
-             FROM {catalog}sys.tables AS t \
-             JOIN {catalog}sys.schemas AS s ON s.schema_id = t.schema_id \
-             JOIN {catalog}sys.partitions AS p ON p.object_id = t.object_id \
-             WHERE p.index_id IN (0, 1) AND s.name = @P1 AND t.name = @P2"
-        ));
-        query.bind(tb_meta.schema.as_str());
-        query.bind(tb_meta.tb.as_str());
-        let mut connection = self.connection_pool.get().await?;
+    pub(super) async fn estimate_row_count(
+        pool: &MssqlConnectionPool,
+        tb_meta: &RdbTbMeta,
+        condition: Option<&str>,
+    ) -> anyhow::Result<u64> {
+        let query = if let Some(condition) = condition.filter(|s| !s.is_empty()) {
+            Query::new(format!(
+                "SELECT COUNT_BIG(*) AS row_count FROM {} WHERE ({condition})",
+                Self::table_name(tb_meta)
+            ))
+        } else {
+            let catalog = Self::catalog_prefix(&tb_meta.db);
+            let mut query = Query::new(format!(
+                "SELECT COALESCE(SUM(CONVERT(bigint, p.rows)), CONVERT(bigint, 0)) AS row_count \
+                 FROM {catalog}sys.tables AS t \
+                 JOIN {catalog}sys.schemas AS s ON s.schema_id = t.schema_id \
+                 JOIN {catalog}sys.partitions AS p ON p.object_id = t.object_id \
+                 WHERE p.index_id IN (0, 1) AND s.name = @P1 AND t.name = @P2"
+            ));
+            query.bind(tb_meta.schema.as_str());
+            query.bind(tb_meta.tb.as_str());
+            query
+        };
+        let mut connection = pool.get().await?;
         let row = query
             .query(connection.client_mut())
             .await?

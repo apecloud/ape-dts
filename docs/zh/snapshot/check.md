@@ -2,12 +2,12 @@
 
 数据迁移完成后，需要对源数据和目标数据进行逐行逐列比对。如果数据量过大，可以进行抽样校验。请确保需要校验的表具有主键/唯一键。
 
-支持对 MySQL、PostgreSQL、MongoDB 进行比对。
+支持对 MySQL、PostgreSQL、MSSQL、MongoDB 进行比对。
 
 全量校验和 inline CDC check 支持通过 `[checker].sample_percent` 进行抽样。
-Standalone MySQL/PostgreSQL/MongoDB snapshot check 会在抽取阶段、进入后续 checker 前应用
-`sample_percent`。当表/collection 的统计行数可用时，源端查询会加上
-`LIMIT ceil(estimated_rows * sample_percent / 100)`。如果拿不到有效估算值，则读取完整源端
+Standalone MySQL/PostgreSQL/MSSQL/MongoDB snapshot check 会在抽取阶段、进入后续 checker 前应用
+`sample_percent`。当表/collection 的统计行数可用时，源端查询最多读取
+`ceil(estimated_rows * sample_percent / 100)` 行。如果拿不到有效估算值，则读取完整源端
 stream。该抽样是源端 Top-N limit，不是 key hash 抽样，也不是随机抽样。Inline snapshot check
 和 inline CDC check 会先完整写入行/变更，然后在 checker 目标端 fetch 前进行确定性的 key hash
 抽样；相同 key 的行/变更会保持一致的抽样结果。
@@ -119,9 +119,10 @@ stream。该抽样是源端 Top-N limit，不是 key hash 抽样，也不是随�
 ### 抽样校验
 
 全量校验和 inline CDC check 可在 `[checker]` 中添加 `sample_percent`。对于 standalone
-MySQL/PostgreSQL/MongoDB snapshot check，抽样发生在抽取阶段。存在行数估算时，extractor
+MySQL/PostgreSQL/MSSQL/MongoDB snapshot check，抽样发生在抽取阶段。存在行数估算时，extractor
 会把源端读取限制到大约 `row_count * sample_percent / 100`；`row_count` 基于表估算，表配置了
-`where_conditions` 时基于该过滤条件估算。如果估算缺失或为 0，则读取完整源端 stream。对于
+`where_conditions` 时基于该过滤条件估算。MSSQL 默认使用分区统计行数；配置过滤条件时，先用
+`COUNT_BIG(*)` 统计匹配行数，再用 `TOP` 读取样本。如果估算缺失或为 0，则读取完整源端 stream。对于
 inline snapshot check 和 inline CDC check，`sample_percent=25` 仍会完整写入所有行/变更，然后在目标端 fetch/compare 前只检查 key
 hash 落入抽样百分比的行/变更。
 
@@ -205,7 +206,7 @@ payload 与 `sql.log` 中的纯 SQL 语句一致。
 output_full_row=true
 ```
 
-开启后，所有 `diff.log` 条目都会追加 `src_row` 与 `dst_row`，所有 `miss.log` 条目都会追加 `src_row`（当前支持 MySQL、PostgreSQL、MongoDB）。示例：
+开启后，所有 `diff.log` 条目都会追加 `src_row` 与 `dst_row`，所有 `miss.log` 条目都会追加 `src_row`（当前支持 MySQL、PostgreSQL、MSSQL、MongoDB）。示例：
 
 ```json
 {

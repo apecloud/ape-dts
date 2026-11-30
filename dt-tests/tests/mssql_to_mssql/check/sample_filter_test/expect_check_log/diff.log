@@ -1,1 +1,1 @@
-{"db":"ape_dts","schema":"dbo","tb":"check_sample","id_col_values":{"id":"8"},"diff_col_values":{"val":{"src":"80","dst":"88"}}}
+{"db":"ape_dts","schema":"dbo","tb":"check_sample","id_col_values":{"id":"6"},"diff_col_values":{"val":{"src":"60","dst":"66"}}}
