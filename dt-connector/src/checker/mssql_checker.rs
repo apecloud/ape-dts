@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use anyhow::{ensure, Result};
 use async_trait::async_trait;
@@ -11,7 +14,9 @@ use dt_common::meta::{
 };
 use futures::TryStreamExt;
 
-use super::base_checker::{Checker, CheckerTbMeta, CHECKER_MAX_QUERY_BATCH};
+use super::base_checker::{
+    full_row_identity, Checker, CheckerTbMeta, FullRowMatches, CHECKER_MAX_QUERY_BATCH,
+};
 
 pub struct MssqlChecker {
     pool: MssqlConnectionPool,
@@ -82,6 +87,42 @@ impl Checker for MssqlChecker {
             }
         }
         Ok(result)
+    }
+
+    async fn fetch_full_row_matches(
+        &mut self,
+        table_meta: &CheckerTbMeta,
+        rows: &[&RowData],
+    ) -> Result<FullRowMatches> {
+        let CheckerTbMeta::Mssql(meta) = table_meta else {
+            anyhow::bail!("expected MSSQL metadata for full-row lookup");
+        };
+        let builder = MssqlTableSqlBuilder::new(meta, None);
+        let mut connection = self.pool.get().await?;
+        let mut counts = HashMap::new();
+        for chunk in rows.chunks(builder.max_lookup_rows()?.min(CHECKER_MAX_QUERY_BATCH)) {
+            let mut requested = HashSet::new();
+            let mut matches = HashMap::new();
+            for row in chunk {
+                requested.insert(full_row_identity(row, &meta.basic)?);
+            }
+            let info = builder.get_lookup_query(chunk)?;
+            let mut stream = builder
+                .create_query(&info)?
+                .query(connection.client_mut())
+                .await?
+                .into_row_stream();
+            while let Some(row) = stream.try_next().await? {
+                let row = RowData::from_mssql_row(&row, meta, &None, None)?;
+                // SQL collation may also return rows matching another requested spelling.
+                let identity = full_row_identity(&row, &meta.basic)?;
+                if requested.contains(&identity) {
+                    matches.entry(identity).or_insert((0, row)).0 += 1;
+                }
+            }
+            counts.extend(matches);
+        }
+        Ok(counts)
     }
 
     async fn invalidate_meta_cache(&mut self, db: &str, schema: &str, tb: &str) -> Result<()> {

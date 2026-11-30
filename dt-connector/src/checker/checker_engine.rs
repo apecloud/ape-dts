@@ -58,8 +58,9 @@ impl<C: Checker> DataChecker<C> {
         source_row: &RowData,
         source_meta: &RdbTbMeta,
         output_full_row: bool,
+        full_row: bool,
     ) -> anyhow::Result<(u128, CheckEntry)> {
-        let row_key = Self::lookup_match_key(source_row, source_meta)?
+        let row_key = Self::row_match_key(source_row, source_meta, full_row)?
             .context("source row has a NULL key component")?;
         let key = RecheckKey::from_row_data(source_row, &source_meta.id_cols)?;
         let db_changed = source_row.db != target_row.db;
@@ -120,6 +121,12 @@ impl<C: Checker> DataChecker<C> {
                 &source_row,
                 &source_meta,
                 self.ctx.output_full_row,
+                source_meta.order_cols.is_empty()
+                    && self
+                        .ctx
+                        .extractor_meta_manager
+                        .as_ref()
+                        .is_some_and(|manager| manager.mssql_meta_manager.is_some()),
             ) {
                 Ok((row_key, entry)) if Self::should_sample_key(self.ctx.sample_rate, row_key) => {
                     self.store_entry(&target_row, row_key, entry).await?;
@@ -259,32 +266,67 @@ impl<C: Checker> DataChecker<C> {
         cols
     }
 
+    // An anonymous, disk-backed SQLite database bounds memory for unordered keyless
+    // snapshots. SQLite removes the file when the checker connection closes.
+    async fn next_occurrence(&mut self, identity: &[u8]) -> anyhow::Result<i64> {
+        use sqlx::ConnectOptions;
+        if self.source_occurrences.is_none() {
+            let mut db = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename("")
+                .create_if_missing(true)
+                .connect()
+                .await?;
+            sqlx::query(
+                "CREATE TABLE seen (identity BLOB PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID",
+            )
+            .execute(&mut db)
+            .await?;
+            self.source_occurrences = Some(db);
+        }
+        let db = self
+            .source_occurrences
+            .as_mut()
+            .context("missing occurrence database")?;
+        Ok(sqlx::query_scalar(
+            "INSERT INTO seen VALUES (?, 1) ON CONFLICT(identity) DO UPDATE SET n=n+1 RETURNING n",
+        )
+        .bind(identity)
+        .fetch_one(db)
+        .await?)
+    }
+
     async fn check_rows(
         &mut self,
         src_data: Vec<(RowData, u128)>,
         mut dst_row_data_map: HashMap<u128, RowData>,
+        full_row_matches: Option<super::FullRowMatches>,
         tb_meta: &CheckerTbMeta,
     ) -> anyhow::Result<usize> {
         let mut checked_count = 0;
 
         for (src_row_data, key) in src_data {
             checked_count += 1;
-            let dst_row_data = dst_row_data_map.remove(&key);
+            let keyed_row = dst_row_data_map.remove(&key);
+            let (dst_row_data, occurrence) = if let Some(matches) = &full_row_matches {
+                let identity = super::full_row_identity(&src_row_data, tb_meta.basic())?;
+                let ordinal = self.next_occurrence(&identity).await?;
+                let dst = matches
+                    .get(&identity)
+                    .filter(|(count, _)| *count >= ordinal)
+                    .map(|(_, row)| row);
+                (dst, Some(ordinal))
+            } else {
+                (keyed_row.as_ref(), None)
+            };
 
             if self.ctx.is_cdc || self.ctx.max_retries == 0 {
-                self.reconcile_row_inconsistency(
-                    key,
-                    &src_row_data,
-                    dst_row_data.as_ref(),
-                    tb_meta,
-                )
-                .await?;
-            } else if Self::compare_src_dst(&src_row_data, dst_row_data.as_ref(), tb_meta)?
-                .is_some()
-            {
+                self.reconcile_row_inconsistency(key, &src_row_data, dst_row_data, tb_meta)
+                    .await?;
+            } else if Self::compare_src_dst(&src_row_data, dst_row_data, tb_meta)?.is_some() {
                 let retry_at = Instant::now() + Duration::from_secs(self.ctx.retry_interval_secs);
                 let item = RetryItem {
                     row: src_row_data,
+                    occurrence,
                     retries_left: self.ctx.max_retries,
                     next_retry_at: retry_at,
                 };
@@ -305,13 +347,8 @@ impl<C: Checker> DataChecker<C> {
                                 overflow_count
                             );
                         }
-                        self.reconcile_row_inconsistency(
-                            key,
-                            &item.row,
-                            dst_row_data.as_ref(),
-                            tb_meta,
-                        )
-                        .await?;
+                        self.reconcile_row_inconsistency(key, &item.row, dst_row_data, tb_meta)
+                            .await?;
                     }
                 }
             }
@@ -442,11 +479,19 @@ impl<C: Checker> DataChecker<C> {
         row_data: &RowData,
         tb_meta: &RdbTbMeta,
     ) -> anyhow::Result<Option<u128>> {
+        Self::row_match_key(row_data, tb_meta, false)
+    }
+
+    fn row_match_key(
+        row_data: &RowData,
+        tb_meta: &RdbTbMeta,
+        full_row: bool,
+    ) -> anyhow::Result<Option<u128>> {
         let id_values = match row_data.row_type {
             RowType::Delete => row_data.require_before()?,
             _ => row_data.require_after()?,
         };
-        let key = Self::hash_from_id_values(id_values, tb_meta)?;
+        let key = Self::hash_from_id_values(id_values, tb_meta, full_row)?;
         Ok((key != 0).then_some(key))
     }
 
@@ -454,7 +499,7 @@ impl<C: Checker> DataChecker<C> {
         id_values: &HashMap<String, ColValue>,
         tb_meta: &RdbTbMeta,
     ) -> anyhow::Result<Option<u128>> {
-        let key = Self::hash_from_id_values(id_values, tb_meta)?;
+        let key = Self::hash_from_id_values(id_values, tb_meta, false)?;
         Ok((key != 0).then_some(key))
     }
 
@@ -472,7 +517,7 @@ impl<C: Checker> DataChecker<C> {
     ) -> anyhow::Result<Vec<(RowData, u128)>> {
         let mut prepared_rows = Vec::with_capacity(rows.len());
         for row in rows {
-            match Self::lookup_match_key(&row, tb_meta.basic()) {
+            match Self::row_match_key(&row, tb_meta.basic(), tb_meta.uses_full_row_lookup()) {
                 Ok(Some(key)) => {
                     if self.ctx.is_cdc {
                         self.cleanup_stale_update_key(&row, tb_meta.basic(), Some(key))?;
@@ -515,6 +560,7 @@ impl<C: Checker> DataChecker<C> {
     fn hash_from_id_values(
         id_values: &HashMap<String, ColValue>,
         tb_meta: &RdbTbMeta,
+        full_row: bool,
     ) -> anyhow::Result<u128> {
         let mut hash_code = 1u128;
         for col in &tb_meta.id_cols {
@@ -528,7 +574,9 @@ impl<C: Checker> DataChecker<C> {
                         tb_meta.schema, tb_meta.tb
                     )
                 })?;
-            if col_hash_code == 0 {
+            if col_hash_code == 0
+                && !(full_row && matches!(id_values.get(col), Some(ColValue::None)))
+            {
                 return Ok(0);
             }
             hash_code = 31 * hash_code + u128::from(col_hash_code);
@@ -947,7 +995,8 @@ impl<C: Checker> DataChecker<C> {
     async fn retry_check_item(&mut self, item: &mut RetryItem) -> anyhow::Result<bool> {
         let row_ref = &item.row;
         let tb_meta = self.checker.load_table_meta(row_ref).await?;
-        let Some(key) = Self::lookup_match_key(&item.row, tb_meta.basic())? else {
+        let Some(key) = Self::row_match_key(&item.row, tb_meta.basic(), item.occurrence.is_some())?
+        else {
             log_warn!(
                 "Skipping retry row with NULL key component in {}.{}.",
                 item.row.schema,
@@ -957,11 +1006,23 @@ impl<C: Checker> DataChecker<C> {
             self.ctx.record_row_table_counts(&item.row, 0, 1)?;
             return Ok(false);
         };
-        let dst_rows = self
-            .checker
-            .fetch_rows_by_keys(tb_meta.clone(), std::slice::from_ref(&row_ref))
-            .await?;
-        let dst_row = Self::select_dst_row(&item.row, tb_meta.as_ref(), dst_rows)?;
+        let dst_row = if let Some(ordinal) = item.occurrence {
+            let mut matches = self
+                .checker
+                .fetch_full_row_matches(&tb_meta, &[row_ref])
+                .await?;
+            let identity = super::full_row_identity(row_ref, tb_meta.basic())?;
+            matches
+                .remove(&identity)
+                .filter(|(count, _)| *count >= ordinal)
+                .map(|(_, row)| row)
+        } else {
+            let dst_rows = self
+                .checker
+                .fetch_rows_by_keys(tb_meta.clone(), &[row_ref])
+                .await?;
+            Self::select_dst_row(&item.row, &tb_meta, dst_rows)?
+        };
 
         if item.retries_left > 1 {
             if Self::compare_src_dst(&item.row, dst_row.as_ref(), tb_meta.as_ref())?.is_none() {
@@ -1091,20 +1152,32 @@ impl<C: Checker> DataChecker<C> {
             let table_db = first_row.db.clone();
             let table_schema = first_row.schema.clone();
             let table_tb = first_row.tb.clone();
-            let dst_rows = self
-                .checker
-                .fetch_rows_by_keys(tb_meta.clone(), &rows_to_fetch)
-                .await?;
-
-            let mut dst_row_data_map = HashMap::with_capacity(dst_rows.len());
-            for row in dst_rows {
-                if let Some(key) = Self::lookup_match_key(&row, tb_meta.basic())? {
-                    dst_row_data_map.insert(key, row);
+            let mut dst_row_data_map = HashMap::new();
+            let full_row_matches = if tb_meta.uses_full_row_lookup() {
+                Some(
+                    self.checker
+                        .fetch_full_row_matches(&tb_meta, &rows_to_fetch)
+                        .await?,
+                )
+            } else {
+                let dst_rows = self
+                    .checker
+                    .fetch_rows_by_keys(tb_meta.clone(), &rows_to_fetch)
+                    .await?;
+                for row in dst_rows {
+                    if let Some(key) = Self::lookup_match_key(&row, tb_meta.basic())? {
+                        dst_row_data_map.insert(key, row);
+                    }
                 }
-            }
-
+                None
+            };
             let checked_count = self
-                .check_rows(prepared_rows, dst_row_data_map, tb_meta.as_ref())
+                .check_rows(
+                    prepared_rows,
+                    dst_row_data_map,
+                    full_row_matches,
+                    tb_meta.as_ref(),
+                )
                 .await?;
             self.ctx
                 .record_table_counts(&table_db, &table_schema, &table_tb, checked_count, 0)?;
@@ -1209,6 +1282,7 @@ mod tests {
             &source_row,
             &source_meta,
             true,
+            false,
         )
         .unwrap();
 

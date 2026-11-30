@@ -2,7 +2,9 @@
 mod test {
     use serial_test::serial;
 
-    use crate::test_runner::test_base::TestBase;
+    use crate::test_runner::{
+        check_test_runner::CheckTestRunner, rdb_test_runner::RdbTestRunner, test_base::TestBase,
+    };
 
     #[tokio::test]
     #[serial]
@@ -74,5 +76,24 @@ mod test {
     #[serial]
     async fn check_rules_filter_test() {
         TestBase::run_check_test("mssql_to_mssql/check/rules_filter_test").await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn keyless_multiset_test() -> anyhow::Result<()> {
+        for batch_size in ["16", "1"] {
+            let base = RdbTestRunner::new_with_config_overrides(
+                "mssql_to_mssql/check/keyless_multiset_test",
+                &[
+                    ("checker".into(), "batch_size".into(), batch_size.into()),
+                    ("extractor".into(), "batch_size".into(), batch_size.into()),
+                ],
+            )
+            .await?;
+            let runner = CheckTestRunner::from_runner(base).await?;
+            runner.run_check_test().await?;
+            runner.close().await?;
+        }
+        Ok(())
     }
 }

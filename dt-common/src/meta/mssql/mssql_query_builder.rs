@@ -87,6 +87,7 @@ impl<'a> MssqlTableSqlBuilder<'a> {
             "invalid MSSQL lookup batch size"
         );
         let mut binds = Vec::with_capacity(rows.len() * cols.len());
+        let mut bind_cols = Vec::new();
         let mut predicates = Vec::with_capacity(rows.len());
         let mut parameter_index = 1;
         for row in rows {
@@ -96,8 +97,13 @@ impl<'a> MssqlTableSqlBuilder<'a> {
                 let value = after
                     .get(col)
                     .with_context(|| format!("missing MSSQL lookup column {col}"))?;
-                binds.push(value);
                 let column = self.escape(col);
+                if matches!(value, ColValue::None) {
+                    terms.push(format!("{column} IS NULL"));
+                    continue;
+                }
+                binds.push(value);
+                bind_cols.push(col.clone());
                 let param = self.get_placeholder(parameter_index, col)?;
                 let ty = self.tb_meta.get_col_type(col)?;
                 let predicate = match ty {
@@ -125,7 +131,7 @@ impl<'a> MssqlTableSqlBuilder<'a> {
         );
         Ok(MssqlTableQueryInfo {
             sql,
-            cols: cols.clone(),
+            cols: bind_cols,
             binds,
         })
     }

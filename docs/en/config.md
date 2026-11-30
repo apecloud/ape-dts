@@ -220,6 +220,7 @@ Notes:
   supports MySQL, PostgreSQL, MSSQL, and MongoDB.
 - Inline snapshot check supports MySQL, PostgreSQL, MSSQL, and MongoDB write targets.
 - MSSQL snapshot checks support difference logs. Leave `output_revise_sql=false`.
+  When MSSQL uses a full row for lookup, each target occurrence matches one source occurrence, including rows containing NULL. Counts span batches and use temporary local disk space proportional to distinct checked rows.
 - `recheck_count` and `recheck_interval_secs` are not used by inline CDC reconciliation.
 - When either retry-buffer limit is reached, the checker does not drop the result; newly found
   inconsistencies skip retry and are finalized immediately.

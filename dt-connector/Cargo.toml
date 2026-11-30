@@ -9,7 +9,7 @@ workspace = true
 [dependencies]
 dt-common = {path = "../dt-common", version = "0.1.0"}
 
-sqlx = { workspace = true }
+sqlx = { workspace = true, features = ["sqlite"] }
 async-trait = { workspace = true }
 async-recursion = { workspace = true }
 async-mutex = { workspace = true }
