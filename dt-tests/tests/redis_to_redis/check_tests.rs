@@ -155,10 +155,19 @@ mod test {
     #[tokio::test]
     #[serial]
     async fn standalone_check_expired_source_test() {
-        let test = RedisCheckTestRunner::new("redis_to_redis/check/expired_source_test")
+        let mut test = RedisCheckTestRunner::new("redis_to_redis/check/expired_source_test")
             .await
             .unwrap();
-        tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
+        let (source, _) = test.base.default_connections();
+        tokio::time::timeout(tokio::time::Duration::from_secs(2), async {
+            let mut exists = redis::cmd("EXISTS");
+            exists.arg("expired").arg("both-expired");
+            while exists.query::<usize>(source).unwrap() != 0 {
+                tokio::time::sleep(tokio::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("source keys did not expire before PSYNC");
         test.run().await.unwrap();
     }
 
