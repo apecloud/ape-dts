@@ -1,42 +1,72 @@
 {
   "checked_count": 19,
   "miss": [
-    "0:hex:6d697373696e67"
+    "0:missing"
   ],
   "diff": {
-    "0:hex:646966663a737472696e67": [
+    "0:diff:string": [
       "value"
     ],
-    "0:hex:646966663a68617368": [
+    "0:diff:hash": [
       "value"
     ],
-    "0:hex:646966663a6c697374": [
+    "0:diff:list": [
       "value"
     ],
-    "0:hex:646966663a736574": [
+    "0:diff:set": [
       "value"
     ],
-    "0:hex:646966663a7a736574": [
+    "0:diff:zset": [
       "value"
     ],
-    "0:hex:646966663a73747265616d": [
+    "0:diff:stream": [
       "value"
     ],
-    "0:hex:646966663a74797065": [
+    "0:diff:type": [
       "type"
     ],
-    "0:hex:646966663a74746c2d7374617465": [
+    "0:diff:ttl-state": [
       "ttl"
     ],
-    "0:hex:646966663a74746c2d74696d65": [
+    "0:diff:ttl-time": [
       "ttl"
     ],
-    "0:hex:646966663a76616c75652d616e642d74746c": [
+    "0:diff:value-and-ttl": [
       "ttl",
       "value"
     ],
-    "0:hex:73747265616d3a6d65746164617461": [
+    "0:stream:metadata": [
       "value"
+    ]
+  },
+  "value_details": {
+    "0:diff:string": [
+      "value",
+      "other"
+    ],
+    "0:diff:hash": [
+      "field \"f\": value",
+      "field \"f\": other"
+    ],
+    "0:diff:list": [
+      "index 1: b",
+      "index 1: x"
+    ],
+    "0:diff:set": [
+      "member \"c\"",
+      null
+    ],
+    "0:diff:zset": [
+      "member \"b\": 2",
+      "member \"b\": 3"
+    ],
+    "0:diff:stream": [
+      "entry 1-0, field \"f\": value",
+      "entry 1-0, field \"f\": other"
+    ],
+    "0:stream:metadata": [
+      "last-generated-id 9-0",
+      "last-generated-id 8-0"
     ]
   }
 }

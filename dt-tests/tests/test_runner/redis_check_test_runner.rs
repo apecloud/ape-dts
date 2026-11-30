@@ -15,6 +15,8 @@ struct Expected {
     miss: BTreeSet<String>,
     diff: BTreeMap<String, BTreeSet<String>>,
     target_db: Option<String>,
+    #[serde(default)]
+    value_details: BTreeMap<String, [Option<String>; 2]>,
 }
 
 pub struct RedisCheckTestRunner {
@@ -40,18 +42,23 @@ impl RedisCheckTestRunner {
         )?)?;
         let mut misses = BTreeSet::new();
         let mut diffs = BTreeMap::new();
+        let mut value_details = BTreeMap::new();
         for (name, missing) in [("miss.log", true), ("diff.log", false)] {
             for line in read_lines(Path::new(&self.log_dir).join(name))? {
                 let log: CheckLog = serde_json::from_str(&line)?;
-                let key = log.id_col_values["key"].as_ref().unwrap();
-                assert!(key.starts_with("hex:"));
+                assert!(log.id_col_values.is_empty());
                 assert!(log.src_row.is_none() && log.dst_row.is_none());
                 assert_eq!(log.target_db, expected.target_db);
-                let identity = format!("{}:{}", log.db, key);
+                let identity = format!("{}:{}", log.db, log.tb);
                 if missing {
                     assert!(log.diff_col_values.is_empty());
                     assert!(misses.insert(identity), "duplicate missing key");
                 } else {
+                    if expected.value_details.contains_key(&identity) {
+                        let diff = &log.diff_col_values["value"];
+                        value_details
+                            .insert(identity.clone(), [diff.src.clone(), diff.dst.clone()]);
+                    }
                     let dimensions = log.diff_col_values.keys().cloned().collect::<BTreeSet<_>>();
                     assert!(!dimensions.is_empty());
                     assert!(
@@ -63,6 +70,7 @@ impl RedisCheckTestRunner {
         }
         assert_eq!(misses, expected.miss);
         assert_eq!(diffs, expected.diff);
+        assert_eq!(value_details, expected.value_details);
         let summaries = read_lines(Path::new(&self.log_dir).join("summary.log"))?;
         assert_eq!(summaries.len(), 1);
         let summary: CheckSummaryLog = serde_json::from_str(&summaries[0])?;

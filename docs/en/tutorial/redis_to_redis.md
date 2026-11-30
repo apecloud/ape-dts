@@ -229,7 +229,7 @@ recheck_interval_secs=1
 do_dbs=*
 
 [parallelizer]
-parallel_type=serial
+parallel_type=redis
 
 [pipeline]
 buffer_size=128
@@ -263,5 +263,8 @@ Inline checking, structure checking, check-log replay/revise, `output_full_row`,
 - `diff.log`: type/value/TTL differences and unstable reads.
 - `summary.log`: check counts and overall consistency; skipped keys prevent a fully consistent result.
 
-Keys are recorded in hexadecimal. Full values are omitted. See [Data check](../snapshot/check.md)
-for common configuration and log formats.
+Redis keys appear in `tb`. Binary keys and keys beginning with the reserved `hex:` prefix are
+shown as `hex:` followed by their original bytes in hexadecimal. Value differences show the first
+differing part or the collection sizes in `diff_col_values.value.src` and `dst`. Long values are abbreviated.
+TTL differences show estimated UTC expiration times or the persistent state.
+See [Data check](../snapshot/check.md) for common configuration and log formats.

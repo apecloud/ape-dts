@@ -61,11 +61,18 @@ impl Expiry {
         }
     }
 
-    fn label(&self) -> String {
+    fn label(&self, clock_epoch_ms: i64) -> String {
         match self {
             Self::Missing => "missing".into(),
             Self::Persistent => "persistent".into(),
-            Self::At { millis, .. } => format!("expires_at_check_elapsed_ms:{millis}"),
+            Self::At { millis, .. } => {
+                let epoch_ms = i128::from(clock_epoch_ms) + millis;
+                i64::try_from(epoch_ms)
+                    .ok()
+                    .and_then(chrono::DateTime::from_timestamp_millis)
+                    .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+                    .unwrap_or_else(|| format!("epoch milliseconds {epoch_ms}"))
+            }
         }
     }
 }
@@ -90,6 +97,7 @@ pub struct RedisChecker {
     tolerance: i128,
     sample_percent: Option<u8>,
     clock: Instant,
+    clock_epoch_ms: i64,
     ctx: CheckContext,
     failed: bool,
     closed: bool,
@@ -105,7 +113,8 @@ impl RedisChecker {
         mut ctx: CheckContext,
     ) -> anyhow::Result<Self> {
         validate_routes(router.as_ref(), &filter, target.is_cluster())?;
-        ctx.summary.start_time = Local::now().to_rfc3339();
+        let started_at = Local::now();
+        ctx.summary.start_time = started_at.to_rfc3339();
         Ok(Self {
             target,
             filter,
@@ -114,6 +123,7 @@ impl RedisChecker {
             tolerance: i128::from(ttl_tolerance_ms),
             sample_percent: config.sample_percent,
             clock: Instant::now(),
+            clock_epoch_ms: started_at.timestamp_millis(),
             ctx,
             failed: false,
             closed: false,
@@ -166,21 +176,18 @@ impl RedisChecker {
                 "type".into(),
                 difference(Some(kind.clone()), Some(before.kind.clone())),
             );
-        } else if !self.snapshot_content_equal(entry, db).await? {
-            differences.insert(
-                "value".into(),
-                DiffColValue {
-                    src: None,
-                    dst: None,
-                    src_type: Some(kind),
-                    dst_type: Some(before.kind.clone()),
-                },
-            );
+        } else if let Some(mut diff) = self.snapshot_content_diff(entry, db).await? {
+            diff.src_type = Some(kind);
+            diff.dst_type = Some(before.kind.clone());
+            differences.insert("value".into(), diff);
         }
         if !source_expiry.same(&before.expiry, self.tolerance) {
             differences.insert(
                 "ttl".into(),
-                difference(Some(source_expiry.label()), Some(before.expiry.label())),
+                difference(
+                    Some(source_expiry.label(self.clock_epoch_ms)),
+                    Some(before.expiry.label(self.clock_epoch_ms)),
+                ),
             );
         }
         let after = metadata(&mut self.target, db, key, self.clock).await?;
@@ -194,11 +201,11 @@ impl RedisChecker {
         })
     }
 
-    async fn snapshot_content_equal(
+    async fn snapshot_content_diff(
         &mut self,
         entry: &RedisEntry,
         db: i64,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<Option<DiffColValue>> {
         let key = entry.key.as_bytes();
         let (command, expected_len) = match &entry.value {
             RedisObject::String(value) => ("STRLEN", value.value.bytes.len()),
@@ -219,26 +226,36 @@ impl RedisChecker {
             .target
             .query(db, key, redis::cmd(command).arg(key))
             .await?;
-        if length != expected_len {
-            return Ok(false);
+        if length != expected_len && !matches!(entry.value, RedisObject::String(_)) {
+            return Ok(Some(difference(
+                Some(format!("{expected_len} elements")),
+                Some(format!("{length} elements")),
+            )));
         }
         match &entry.value {
             RedisObject::String(value) => {
-                for (page, expected) in value.value.bytes.chunks(STRING_CHUNK_BYTES).enumerate() {
-                    let start = page * STRING_CHUNK_BYTES;
+                let bytes = value.value.as_bytes();
+                let max_len = expected_len.max(length);
+                // A length mismatch already proves a difference. Read near the
+                // shorter end to show it without traversing a large common prefix.
+                let first = if length != expected_len && max_len > PREVIEW_BYTES {
+                    expected_len.min(length).saturating_sub(PREVIEW_BYTES / 2)
+                } else {
+                    0
+                };
+                for start in (first..max_len).step_by(STRING_CHUNK_BYTES) {
+                    let end = start.saturating_add(STRING_CHUNK_BYTES).min(max_len);
+                    let expected = bytes.get(start..end.min(bytes.len())).unwrap_or_default();
                     let found: Vec<u8> = self
                         .target
                         .query(
                             db,
                             key,
-                            redis::cmd("GETRANGE")
-                                .arg(key)
-                                .arg(start)
-                                .arg(start + expected.len() - 1),
+                            redis::cmd("GETRANGE").arg(key).arg(start).arg(end - 1),
                         )
                         .await?;
                     if found != expected {
-                        return Ok(false);
+                        return Ok(Some(string_difference(expected, &found, start)));
                     }
                 }
             }
@@ -256,10 +273,16 @@ impl RedisChecker {
                                 .arg(start + expected.len() - 1),
                         )
                         .await?;
-                    if found.len() != expected.len()
-                        || found.iter().zip(expected).any(|(a, b)| a != &b.bytes)
-                    {
-                        return Ok(false);
+                    for (offset, item) in expected.iter().enumerate() {
+                        let actual = found.get(offset).map(Vec::as_slice);
+                        if actual != Some(item.as_bytes()) {
+                            let index = start + offset;
+                            let render = |bytes| format!("index {index}: {}", preview(bytes));
+                            return Ok(Some(difference(
+                                Some(render(item.as_bytes())),
+                                actual.map(render),
+                            )));
+                        }
                     }
                 }
             }
@@ -280,13 +303,16 @@ impl RedisChecker {
                         cmd.arg(field.as_bytes());
                     }
                     let found: Vec<Option<Vec<u8>>> = self.target.query(db, key, &cmd).await?;
-                    if found.len() != page.len()
-                        || found
-                            .iter()
-                            .zip(page)
-                            .any(|(a, (_, (b, _)))| a.as_deref() != Some(b.as_bytes()))
-                    {
-                        return Ok(false);
+                    for (i, (field, (expected, _))) in page.iter().enumerate() {
+                        let actual = found.get(i).and_then(Option::as_deref);
+                        if actual != Some(expected.as_bytes()) {
+                            let field = preview(field.as_bytes());
+                            let render = |bytes| format!("field {field:?}: {}", preview(bytes));
+                            return Ok(Some(difference(
+                                Some(render(expected.as_bytes())),
+                                actual.map(render),
+                            )));
+                        }
                     }
                 }
             }
@@ -297,8 +323,15 @@ impl RedisChecker {
                         pipeline.cmd("SISMEMBER").arg(key).arg(member.as_bytes());
                     }
                     let found: Vec<bool> = self.target.pipeline(db, key, &pipeline).await?;
-                    if found.len() != page.len() || found.iter().any(|v| !v) {
-                        return Ok(false);
+                    anyhow::ensure!(
+                        found.len() == page.len(),
+                        "invalid Redis membership response"
+                    );
+                    if let Some(i) = found.iter().position(|present| !present) {
+                        return Ok(Some(difference(
+                            Some(format!("member {:?}", preview(page[i].as_bytes()))),
+                            None,
+                        )));
                     }
                 }
             }
@@ -311,10 +344,15 @@ impl RedisChecker {
                     let found: Vec<Option<f64>> = self.target.pipeline(db, key, &pipeline).await?;
                     anyhow::ensure!(found.len() == page.len(), "invalid Redis score response");
                     for (score, expected) in found.iter().zip(page) {
-                        let expected: f64 =
+                        let expected_score: f64 =
                             std::str::from_utf8(expected.score.as_bytes())?.parse()?;
-                        if *score != Some(expected) {
-                            return Ok(false);
+                        if *score != Some(expected_score) {
+                            let member = preview(expected.member.as_bytes());
+                            let render = |score: f64| format!("member {member:?}: {score}");
+                            return Ok(Some(difference(
+                                Some(render(expected_score)),
+                                score.map(render),
+                            )));
                         }
                     }
                 }
@@ -340,12 +378,34 @@ impl RedisChecker {
                                 .arg(page.len()),
                         )
                         .await?;
-                    if found.len() != page.len()
-                        || found.iter().zip(&page).any(|((id, fields), cmd)| {
-                            id.as_bytes() != cmd.args[2] || fields.as_slice() != &cmd.args[3..]
-                        })
-                    {
-                        return Ok(false);
+                    for (i, cmd) in page.iter().enumerate() {
+                        let id = &cmd.args[2];
+                        let Some((actual_id, fields)) = found.get(i) else {
+                            return Ok(Some(difference(
+                                Some(format!("entry ID {}", preview(id))),
+                                None,
+                            )));
+                        };
+                        if actual_id.as_bytes() != id {
+                            return Ok(Some(difference(
+                                Some(format!("entry ID {}", preview(id))),
+                                Some(format!("entry ID {actual_id}")),
+                            )));
+                        }
+                        let expected = &cmd.args[3..];
+                        if fields != expected {
+                            let index = first_difference(expected, fields) / 2;
+                            let render = |values: &[Vec<u8>]| {
+                                let field = values.get(index * 2)?;
+                                let value = values.get(index * 2 + 1)?;
+                                Some(format!(
+                                    "entry {actual_id}, field {:?}: {}",
+                                    preview(field),
+                                    preview(value)
+                                ))
+                            };
+                            return Ok(Some(difference(render(expected), render(fields))));
+                        }
                     }
                     let Some((last, _)) = found.last() else {
                         bail!("empty Redis stream page");
@@ -365,13 +425,17 @@ impl RedisChecker {
                     .target
                     .query(db, key, redis::cmd("XINFO").arg("STREAM").arg(key))
                     .await?;
-                if stream_last_id(&info)?.as_bytes() != expected_id {
-                    return Ok(false);
+                let actual_id = stream_last_id(&info)?;
+                if actual_id.as_bytes() != expected_id {
+                    return Ok(Some(difference(
+                        Some(format!("last-generated-id {}", preview(expected_id))),
+                        Some(format!("last-generated-id {actual_id}")),
+                    )));
                 }
             }
             _ => bail!("unsupported Redis value"),
         }
-        Ok(true)
+        Ok(None)
     }
 }
 
@@ -519,14 +583,11 @@ impl RedisChecker {
         let log = CheckLog {
             db: key.db.to_string(),
             schema: String::new(),
-            tb: String::new(),
+            tb: display_key(&key.key),
             target_db: (target != key.db).then(|| target.to_string()),
             target_schema: None,
             target_tb: None,
-            id_col_values: HashMap::from([(
-                "key".into(),
-                Some(format!("hex:{}", hex::encode(&key.key))),
-            )]),
+            id_col_values: HashMap::new(),
             diff_col_values: differences,
             src_row: None,
             dst_row: None,
@@ -571,6 +632,57 @@ fn unstable_read(error: &anyhow::Error) -> bool {
         .downcast_ref::<redis::RedisError>()
         .is_some_and(|e| e.code() == Some("WRONGTYPE") || e.detail() == Some("no such key"))
 }
+fn display_key(key: &[u8]) -> String {
+    match std::str::from_utf8(key) {
+        Ok(text) if !text.starts_with("hex:") => text.to_owned(),
+        // Reserve the prefix so a literal key cannot be confused with a binary key.
+        _ => format!("hex:{}", hex::encode(key)),
+    }
+}
+
+fn display_bytes(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => format!("hex:{}", hex::encode(bytes)),
+    }
+}
+
+const PREVIEW_BYTES: usize = 128;
+
+fn preview(bytes: &[u8]) -> String {
+    if bytes.len() <= PREVIEW_BYTES {
+        return display_bytes(bytes);
+    }
+    let prefix = match std::str::from_utf8(&bytes[..PREVIEW_BYTES]) {
+        Ok(text) => text.to_owned(),
+        Err(error) if error.error_len().is_none() => display_bytes(&bytes[..error.valid_up_to()]),
+        Err(_) => display_bytes(&bytes[..PREVIEW_BYTES]),
+    };
+    format!("{prefix}… ({} bytes)", bytes.len())
+}
+
+fn first_difference<T: PartialEq>(src: &[T], dst: &[T]) -> usize {
+    src.iter()
+        .zip(dst)
+        .position(|(a, b)| a != b)
+        .unwrap_or_else(|| src.len().min(dst.len()))
+}
+
+fn string_difference(src: &[u8], dst: &[u8], start: usize) -> DiffColValue {
+    if start == 0 && src.len().max(dst.len()) <= PREVIEW_BYTES {
+        return difference(Some(preview(src)), Some(preview(dst)));
+    }
+    let index = first_difference(src, dst);
+    let render = |bytes: &[u8]| {
+        let suffix = bytes.get(index..)?;
+        if suffix.is_empty() {
+            return None;
+        }
+        Some(format!("byte {}: {}", start + index, preview(suffix)))
+    };
+    difference(render(src), render(dst))
+}
+
 fn difference(src: Option<String>, dst: Option<String>) -> DiffColValue {
     DiffColValue {
         src,
@@ -687,6 +799,19 @@ fn stream_last_id(values: &[redis::Value]) -> anyhow::Result<String> {
         }
     }
     bail!("Redis XINFO STREAM response lacks last-generated-id")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_key;
+
+    #[test]
+    fn display_key_keeps_text_readable_and_binary_keys_unambiguous() {
+        assert_eq!(display_key("dtscheck:中文".as_bytes()), "dtscheck:中文");
+        assert_eq!(display_key(b""), "");
+        assert_eq!(display_key(b"\0\xff"), "hex:00ff");
+        assert_eq!(display_key(b"hex:00ff"), "hex:6865783a30306666");
+    }
 }
 
 struct CheckKey {
