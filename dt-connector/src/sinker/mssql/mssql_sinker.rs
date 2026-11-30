@@ -136,7 +136,10 @@ impl MssqlSinker {
         let mut rts = LimitedQueue::new(cmp::min(100, rows.len()));
         let sink_result: anyhow::Result<()> = async {
             for row in rows {
-                let query_info = query_builder.get_insert_query(row, self.replace)?;
+                if row.row_type != RowType::Insert {
+                    bail!("MSSQL snapshot sink only supports INSERT rows");
+                }
+                let query_info = query_builder.get_query_info(row, self.replace)?;
                 let query = query_builder.create_query(&query_info)?;
                 let start_time = Instant::now();
                 query

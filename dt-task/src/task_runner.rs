@@ -1114,7 +1114,7 @@ impl TaskRunner {
                     ExtractorUtil::get_extractor_meta_manager(&self.config).await?,
                     self.config.build_router()?,
                     None,
-                    false,
+                    cfg.output.revise_match_full_row,
                 );
                 Ok(Some(CheckerHandle::Direct(DirectCheckerHandle::data(
                     checker,

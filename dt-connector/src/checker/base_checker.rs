@@ -196,7 +196,7 @@ impl CheckerTbMeta {
         }
         match self {
             CheckerTbMeta::Mssql(meta) => {
-                MssqlTableSqlBuilder::new(meta, None).get_revise_sql(row_data, match_full_row)
+                MssqlTableSqlBuilder::new(meta, None).get_query_sql(row_data, match_full_row)
             }
             CheckerTbMeta::Mysql(meta) => build_query!(meta, new_for_mysql),
             CheckerTbMeta::Pg(meta) => build_query!(meta, new_for_pg),

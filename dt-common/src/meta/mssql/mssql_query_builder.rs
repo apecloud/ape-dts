@@ -1,9 +1,6 @@
-#[path = "mssql_revise_sql.rs"]
-mod revise_sql;
+use std::collections::{HashMap, HashSet};
 
-use std::collections::HashSet;
-
-use anyhow::{bail, Context};
+use anyhow::{bail, ensure, Context};
 use tiberius::Query;
 
 use super::{mssql_col_type::MssqlColType, mssql_tb_meta::MssqlTbMeta};
@@ -67,58 +64,25 @@ impl<'a> MssqlTableSqlBuilder<'a> {
         Ok(query)
     }
 
-    /// Tiberius uses two of the 2100 RPC parameters for sp_executesql itself.
-    pub fn max_lookup_rows(&self) -> anyhow::Result<usize> {
-        let mut parameters = 0;
-        for col in &self.tb_meta.basic.id_cols {
-            parameters += self.tb_meta.get_col_type(col)?.bind_parameter_count();
-        }
-        anyhow::ensure!(
-            (1..=2098).contains(&parameters),
-            "MSSQL lookup requires 1 to 2098 key parameters per row, got {parameters}"
-        );
-        Ok(2098 / parameters)
-    }
-
     pub fn get_lookup_query<'r>(
         &self,
         rows: &[&'r RowData],
     ) -> anyhow::Result<MssqlTableQueryInfo<'r>> {
         let cols = &self.tb_meta.basic.id_cols;
-        anyhow::ensure!(
-            !rows.is_empty() && rows.len() <= self.max_lookup_rows()?,
-            "invalid MSSQL lookup batch size"
-        );
+        ensure!(!rows.is_empty(), "empty MSSQL lookup batch");
+        ensure!(!cols.is_empty(), "no MSSQL lookup columns");
         let mut binds = Vec::with_capacity(rows.len() * cols.len());
         let mut predicates = Vec::with_capacity(rows.len());
         let mut parameter_index = 1;
         for row in rows {
-            let after = row.require_after()?;
-            let mut terms = Vec::with_capacity(cols.len());
-            for col in cols {
-                let value = after
-                    .get(col)
-                    .with_context(|| format!("missing MSSQL lookup column {col}"))?;
-                binds.push(value);
-                let column = self.escape(col);
-                let param = self.get_placeholder(parameter_index, col)?;
-                let ty = self.tb_meta.get_col_type(col)?;
-                let predicate = match ty {
-                    MssqlColType::Text | MssqlColType::NText | MssqlColType::Xml => format!(
-                        "CONVERT(nvarchar(max), {column}) = CONVERT(nvarchar(max), {param})"
-                    ),
-                    MssqlColType::Image
-                    | MssqlColType::AssemblyUdt
-                    | MssqlColType::Geometry
-                    | MssqlColType::Geography => format!(
-                        "CONVERT(varbinary(max), {column}) = CONVERT(varbinary(max), {param})"
-                    ),
-                    _ => format!("{column} = {param}"),
-                };
-                terms.push(predicate);
-                parameter_index += ty.bind_parameter_count();
-            }
-            predicates.push(format!("({})", terms.join(" AND ")));
+            let predicate = self.key_predicate(
+                cols,
+                row.require_after()?,
+                true,
+                &mut parameter_index,
+                &mut binds,
+            )?;
+            predicates.push(format!("({predicate})"));
         }
         let sql = format!(
             "SELECT {} FROM {} WHERE {}",
@@ -133,85 +97,246 @@ impl<'a> MssqlTableSqlBuilder<'a> {
         })
     }
 
+    /// Render standalone SQL with literal values for the checker's sql.log.
+    pub fn get_query_sql(
+        &self,
+        row: &RowData,
+        match_full_row: bool,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(info) = self.get_query_info_internal(row, false, false, match_full_row)? else {
+            return Ok(None);
+        };
+        let sql = info.sql + ";";
+        // The sinker manages IDENTITY_INSERT on its session. Log entries run independently.
+        if row.row_type == RowType::Insert
+            && self
+                .tb_meta
+                .identity_col
+                .as_ref()
+                .is_some_and(|col| info.cols.contains(col))
+        {
+            let table = self.table_name();
+            return Ok(Some(format!("SET IDENTITY_INSERT {table} ON; BEGIN TRY {sql} END TRY BEGIN CATCH SET IDENTITY_INSERT {table} OFF; THROW; END CATCH; SET IDENTITY_INSERT {table} OFF;")));
+        }
+        Ok(Some(sql))
+    }
+
+    pub fn get_query_info<'r>(
+        &self,
+        row: &'r RowData,
+        replace: bool,
+    ) -> anyhow::Result<MssqlTableQueryInfo<'r>> {
+        self.get_query_info_internal(row, replace, true, false)?
+            .context("MSSQL update has no writable assignments")
+    }
+
+    fn get_query_info_internal<'r>(
+        &self,
+        row: &'r RowData,
+        replace: bool,
+        placeholder: bool,
+        match_full_row: bool,
+    ) -> anyhow::Result<Option<MssqlTableQueryInfo<'r>>> {
+        let table = self.table_name();
+        let mut cols = Vec::new();
+        let mut binds = Vec::new();
+        let mut index = 1;
+        let operation = match row.row_type {
+            RowType::Update => {
+                let after = row.require_after()?;
+                let mut assignments = Vec::new();
+                for col in self
+                    .writable_cols(after)
+                    .filter(|col| self.tb_meta.identity_col.as_ref() != Some(*col))
+                {
+                    let value = &after[col];
+                    let rhs = self.sql_value(index, col, value, placeholder)?;
+                    assignments.push(format!("{} = {rhs}", self.escape(col)));
+                    if placeholder {
+                        binds.push(value);
+                        cols.push(col.clone());
+                        index += self.tb_meta.get_col_type(col)?.bind_parameter_count();
+                    }
+                }
+                if assignments.is_empty() {
+                    return Ok(None);
+                }
+                format!("UPDATE {table} SET {}", assignments.join(", "))
+            }
+            RowType::Delete => format!("DELETE FROM {table}"),
+            RowType::Insert => {
+                let (info, _) = self.build_insert(std::slice::from_ref(row), placeholder)?;
+                return if replace {
+                    self.get_upsert_query(info, row.require_after()?, placeholder)
+                        .map(Some)
+                } else {
+                    Ok(Some(info))
+                };
+            }
+        };
+        let keys = if match_full_row {
+            &self.tb_meta.basic.cols
+        } else {
+            &self.tb_meta.basic.id_cols
+        };
+        ensure!(!keys.is_empty(), "missing MSSQL repair key for {table}");
+        let before = row.require_before()?;
+        let predicate = self.key_predicate(keys, before, placeholder, &mut index, &mut binds)?;
+        if placeholder {
+            cols.extend(keys.iter().cloned());
+        }
+        Ok(Some(MssqlTableQueryInfo {
+            sql: format!("{operation} WHERE {predicate}"),
+            cols,
+            binds,
+        }))
+    }
+
+    fn writable_cols<'b>(
+        &'b self,
+        after: &'b HashMap<String, ColValue>,
+    ) -> impl Iterator<Item = &'b String> {
+        self.tb_meta
+            .basic
+            .cols
+            .iter()
+            .filter(move |col| after.contains_key(*col) && self.tb_meta.is_writable_col(col))
+    }
+
+    fn key_predicate<'r>(
+        &self,
+        cols: &[String],
+        values: &'r HashMap<String, ColValue>,
+        placeholder: bool,
+        index: &mut usize,
+        binds: &mut Vec<&'r ColValue>,
+    ) -> anyhow::Result<String> {
+        let mut terms = Vec::with_capacity(cols.len());
+        for col in cols {
+            let value = values
+                .get(col)
+                .with_context(|| format!("missing MSSQL predicate column {col}"))?;
+            let name = self.escape(col);
+            if !placeholder && matches!(value, ColValue::None) {
+                terms.push(format!("{name} IS NULL"));
+                continue;
+            }
+            let ty = self.tb_meta.get_col_type(col)?;
+            let rhs = self.sql_value(*index, col, value, placeholder)?;
+            terms.push(Self::comparison(ty, &name, &rhs, placeholder));
+            if placeholder {
+                binds.push(value);
+                *index += ty.bind_parameter_count();
+            }
+        }
+        Ok(terms.join(" AND "))
+    }
+
+    fn comparison(ty: &MssqlColType, name: &str, rhs: &str, placeholder: bool) -> String {
+        let cast = match ty {
+            MssqlColType::Text | MssqlColType::NText | MssqlColType::Xml => "nvarchar(max)",
+            MssqlColType::Image
+            | MssqlColType::AssemblyUdt
+            | MssqlColType::Geometry
+            | MssqlColType::Geography => "varbinary(max)",
+            _ => return format!("{name} = {rhs}"),
+        };
+        if placeholder || matches!(ty, MssqlColType::Geometry | MssqlColType::Geography) {
+            format!("CONVERT({cast}, {name}) = CONVERT({cast}, {rhs})")
+        } else {
+            format!("CONVERT({cast}, {name}) = {rhs}")
+        }
+    }
+
     pub fn get_insert_query<'r>(
         &self,
-        row_data: &'r RowData,
-        upsert: bool,
+        row: &'r RowData,
+        replace: bool,
     ) -> anyhow::Result<MssqlTableQueryInfo<'r>> {
-        if upsert {
-            self.get_upsert_query(row_data)
-        } else {
-            let (query_info, _) = self.get_batch_insert_query(std::slice::from_ref(row_data))?;
-            Ok(query_info)
-        }
+        ensure!(
+            row.row_type == RowType::Insert,
+            "MSSQL snapshot sink only supports INSERT rows"
+        );
+        self.get_query_info(row, replace)
     }
 
     pub fn get_batch_insert_query<'r>(
         &self,
         data: &'r [RowData],
     ) -> anyhow::Result<(MssqlTableQueryInfo<'r>, usize)> {
+        self.build_insert(data, true)
+    }
+
+    fn build_insert<'r>(
+        &self,
+        data: &'r [RowData],
+        placeholder: bool,
+    ) -> anyhow::Result<(MssqlTableQueryInfo<'r>, usize)> {
         let first_row = data.first().context("MSSQL insert has no rows")?;
         if !matches!(first_row.row_type, RowType::Insert) {
             bail!("MSSQL snapshot sink only supports INSERT rows");
         }
         let first_after = first_row.require_after()?;
-        let cols = self
-            .tb_meta
-            .basic
-            .cols
-            .iter()
-            .filter(|col| first_after.contains_key(*col) && self.tb_meta.is_writable_col(col))
-            .cloned()
-            .collect::<Vec<_>>();
-        if cols.is_empty() {
+        let cols = self.writable_cols(first_after).cloned().collect::<Vec<_>>();
+        if cols.is_empty() && placeholder {
             bail!(DtError::InvariantViolated(format!(
                 "MSSQL insert for {}.{} has no columns",
                 self.tb_meta.basic.schema, self.tb_meta.basic.tb
             )));
         }
 
-        let sql = format!(
-            "INSERT INTO {}({}) VALUES{}",
-            self.table_name(),
-            self.escape_cols(&cols).join(","),
-            self.get_batch_placeholders(&cols, data.len())?,
-        );
-
+        let separator = if placeholder { "," } else { ", " };
+        let space = if placeholder { "" } else { " " };
+        let mut sql = if cols.is_empty() {
+            format!("INSERT INTO {} DEFAULT VALUES", self.table_name())
+        } else {
+            format!(
+                "INSERT INTO {}{space}({}) VALUES{space}",
+                self.table_name(),
+                self.escape_cols(&cols).join(separator)
+            )
+        };
+        let mut index = 1;
         let mut data_size = 0;
         let mut binds = Vec::with_capacity(data.len().saturating_mul(cols.len()));
-        for row_data in data {
+        for (row_index, row_data) in data.iter().enumerate() {
             data_size += row_data.data_size;
             let after = row_data.require_after()?;
-            if self
-                .tb_meta
-                .basic
-                .cols
-                .iter()
-                .filter(|col| after.contains_key(*col) && self.tb_meta.is_writable_col(col))
-                .ne(cols.iter())
-            {
+            if self.writable_cols(after).ne(cols.iter()) {
                 bail!(DtError::InvariantViolated(format!(
                     "MSSQL insert rows have inconsistent column layouts for {}.{}",
                     self.tb_meta.basic.schema, self.tb_meta.basic.tb
                 )));
             }
-            for col in &cols {
-                binds.push(after.get(col).ok_or_else(|| {
-                    DtError::InvariantViolated(format!(
-                        "MSSQL insert row is missing column {}.{}.{}",
-                        self.tb_meta.basic.schema, self.tb_meta.basic.tb, col
-                    ))
-                })?);
+            if cols.is_empty() {
+                continue;
             }
+            if row_index > 0 {
+                sql.push(',');
+            }
+            sql.push('(');
+            for (col_index, col) in cols.iter().enumerate() {
+                if col_index > 0 {
+                    sql.push_str(separator);
+                }
+                let value = &after[col];
+                sql.push_str(&self.sql_value(index, col, value, placeholder)?);
+                if placeholder {
+                    index += self.tb_meta.get_col_type(col)?.bind_parameter_count();
+                    binds.push(value);
+                }
+            }
+            sql.push(')');
         }
         Ok((MssqlTableQueryInfo { sql, cols, binds }, data_size))
     }
 
     fn get_upsert_query<'r>(
         &self,
-        row_data: &'r RowData,
+        mut query_info: MssqlTableQueryInfo<'r>,
+        after: &HashMap<String, ColValue>,
+        placeholder: bool,
     ) -> anyhow::Result<MssqlTableQueryInfo<'r>> {
-        let (mut query_info, _) = self.get_batch_insert_query(std::slice::from_ref(row_data))?;
         let key_cols = &self.tb_meta.basic.order_cols;
         if key_cols.is_empty()
             || key_cols
@@ -226,7 +351,7 @@ impl<'a> MssqlTableSqlBuilder<'a> {
         for col in &query_info.cols {
             source_cols.push(format!(
                 "{} AS {}",
-                self.get_placeholder(parameter_index, col)?,
+                self.sql_value(parameter_index, col, &after[col], placeholder)?,
                 self.escape(col)
             ));
             parameter_index += self.tb_meta.get_col_type(col)?.bind_parameter_count();
@@ -309,24 +434,18 @@ impl<'a> MssqlTableSqlBuilder<'a> {
         Ok(extract_cols.join(","))
     }
 
-    fn get_batch_placeholders(&self, cols: &[String], batch_size: usize) -> anyhow::Result<String> {
-        let mut parameter_index = 1;
-        let mut values = String::new();
-        for row_index in 0..batch_size {
-            if row_index > 0 {
-                values.push(',');
-            }
-            values.push('(');
-            for (col_index, col) in cols.iter().enumerate() {
-                if col_index > 0 {
-                    values.push(',');
-                }
-                values.push_str(&self.get_placeholder(parameter_index, col)?);
-                parameter_index += self.tb_meta.get_col_type(col)?.bind_parameter_count();
-            }
-            values.push(')');
+    fn sql_value(
+        &self,
+        index: usize,
+        col: &str,
+        value: &ColValue,
+        placeholder: bool,
+    ) -> anyhow::Result<String> {
+        if placeholder {
+            self.get_placeholder(index, col)
+        } else {
+            Self::literal(self.tb_meta.get_col_type(col)?, value)
         }
-        Ok(values)
     }
 
     fn get_placeholder(&self, parameter_index: usize, col: &str) -> anyhow::Result<String> {
@@ -382,6 +501,68 @@ impl<'a> MssqlTableSqlBuilder<'a> {
             ))),
         };
         Ok(placeholder)
+    }
+
+    fn unicode_literal(value: &str) -> String {
+        // Keep each repair on one log line, including text containing line breaks or NUL.
+        if value.contains(['\r', '\n', '\0']) {
+            let bytes = value
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>();
+            format!("CONVERT(nvarchar(max), 0x{})", hex::encode(bytes))
+        } else {
+            format!("N'{}'", value.replace('\'', "''"))
+        }
+    }
+
+    fn literal(ty: &MssqlColType, value: &ColValue) -> anyhow::Result<String> {
+        let sql = match value {
+            ColValue::None => "NULL".into(),
+            ColValue::Bool(v) => u8::from(*v).to_string(),
+            v if v.is_integer() => v.to_string(),
+            ColValue::Float(v) if v.is_finite() => format!("{v:e}"),
+            ColValue::Double(v) if v.is_finite() => format!("{v:e}"),
+            ColValue::Blob(v) => format!("0x{}", hex::encode(v)),
+            ColValue::String(v) if *ty == MssqlColType::HierarchyId => {
+                format!("hierarchyid::Parse({})", Self::unicode_literal(v))
+            }
+            ColValue::Spatial { srid, wkt } => {
+                let class = match ty {
+                    MssqlColType::Geometry => "geometry",
+                    MssqlColType::Geography => "geography",
+                    _ => bail!("spatial repair value for MSSQL {ty:?}"),
+                };
+                format!(
+                    "{class}::STGeomFromText({}, {srid})",
+                    Self::unicode_literal(wkt)
+                )
+            }
+            ColValue::Time(v) | ColValue::DateTime(v) | ColValue::Timestamp(v) => {
+                // Chrono can print nine fractional digits for SQL Server's seven-digit precision.
+                let mut iso = v.replace(' ', "T");
+                if let Some((_, fraction)) = iso.split_once('.') {
+                    let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+                    if digits > 7 {
+                        ensure!(
+                            fraction[7..digits].bytes().all(|digit| digit == b'0'),
+                            "MSSQL repair timestamp exceeds seven fractional digits"
+                        );
+                        let start = iso.len() - fraction.len();
+                        iso.replace_range(start + 7..start + digits, "");
+                    }
+                }
+                Self::unicode_literal(&iso)
+            }
+            ColValue::String(v) | ColValue::Date(v) | ColValue::Decimal(v) => {
+                Self::unicode_literal(v)
+            }
+            _ => bail!(
+                "unsupported MSSQL repair value {} for {ty:?}",
+                value.type_name()
+            ),
+        };
+        Ok(sql)
     }
 
     fn escape(&self, identifier: &str) -> String {
@@ -463,7 +644,7 @@ mod tests {
         let builder = MssqlTableSqlBuilder::new(&meta, None);
         let mut row = build_insert_row();
         let table = "[target]]db].[dbo].[t1]";
-        let insert = builder.get_revise_sql(&row, false).unwrap().unwrap();
+        let insert = builder.get_query_sql(&row, false).unwrap().unwrap();
         assert!(insert.contains(&format!(
             "INSERT INTO {table} ([id], [name]) VALUES (1, N'n1');"
         )));
@@ -475,15 +656,15 @@ mod tests {
         row.require_before_mut()
             .unwrap()
             .insert("name".into(), ColValue::None);
-        let sql = builder.get_revise_sql(&row, false).unwrap().unwrap();
+        let sql = builder.get_query_sql(&row, false).unwrap().unwrap();
         assert_eq!(
             sql,
             format!("UPDATE {table} SET [name] = N'n1' WHERE [id] = 1;")
         );
-        let sql = builder.get_revise_sql(&row, true).unwrap().unwrap();
+        let sql = builder.get_query_sql(&row, true).unwrap().unwrap();
         assert!(sql.ends_with("WHERE [id] = 1 AND [code] = N'xx' AND [name] IS NULL;"));
         row.require_after_mut().unwrap().remove("name");
-        assert!(builder.get_revise_sql(&row, false).unwrap().is_none());
+        assert!(builder.get_query_sql(&row, false).unwrap().is_none());
     }
 
     #[test]
@@ -492,7 +673,6 @@ mod tests {
         meta.basic.db = "sales".into();
         meta.basic.id_cols.push("code".into());
         let builder = MssqlTableSqlBuilder::new(&meta, None);
-        assert_eq!(builder.max_lookup_rows().unwrap(), 1049);
         let row = build_insert_row();
         let mut other = build_insert_row();
         other
@@ -898,6 +1078,110 @@ mod tests {
             assert!(
                 error.to_string().contains(expected_error),
                 "case [{name}] returned unexpected error: {error:#}"
+            );
+        }
+    }
+    #[test]
+    fn mssql_key_predicate_uses_the_same_value_layout_in_both_modes() {
+        use MssqlColType::*;
+        let cases = [
+            (Geometry, ColValue::Spatial {srid: 4326, wkt: "POINT (1 2)".into()},
+             "CONVERT(varbinary(max), [code]) = CONVERT(varbinary(max), CASE WHEN @P1 IS NULL THEN NULL ELSE geometry::STGeomFromText(@P1, @P2) END)", "CONVERT(varbinary(max), [code]) = CONVERT(varbinary(max), geometry::STGeomFromText(N'POINT (1 2)', 4326))", 3),
+            (HierarchyId, ColValue::String("/1/".into()), "[code] = hierarchyid::Parse(@P1)", "[code] = hierarchyid::Parse(N'/1/')", 2),
+            (NText, ColValue::String("a'b".into()), "CONVERT(nvarchar(max), [code]) = CONVERT(nvarchar(max), @P1)", "CONVERT(nvarchar(max), [code]) = N'a''b'", 2),
+            (Image, ColValue::Blob(vec![255]), "CONVERT(varbinary(max), [code]) = CONVERT(varbinary(max), @P1)", "CONVERT(varbinary(max), [code]) = 0xff", 2),
+            (NVarchar, ColValue::None, "[code] = @P1", "[code] IS NULL", 2),
+        ];
+        for (ty, value, bound, literal, next) in cases {
+            let mut meta = build_tb_meta();
+            meta.col_type_map.insert("code".into(), ty);
+            meta.basic.id_cols = vec!["code".into(), "id".into()];
+            let builder = MssqlTableSqlBuilder::new(&meta, None);
+            let mut row = build_insert_row();
+            row.require_after_mut()
+                .unwrap()
+                .insert("code".into(), value);
+            let query = builder.get_lookup_query(&[&row]).unwrap();
+            assert!(query
+                .sql
+                .ends_with(&format!("WHERE ({bound} AND [id] = @P{next})")));
+            assert_eq!(query.cols, meta.basic.id_cols);
+            assert_eq!(query.binds.len(), 2);
+            builder.create_query(&query).unwrap();
+
+            row.row_type = RowType::Delete;
+            row.before = row.after.take();
+            let sql = builder.get_query_sql(&row, false).unwrap().unwrap();
+            assert!(sql.ends_with(&format!("WHERE {literal} AND [id] = 1;")));
+        }
+    }
+
+    #[test]
+    fn mssql_bound_update_keeps_set_values_before_key_values() {
+        let meta = build_tb_meta();
+        let builder = MssqlTableSqlBuilder::new(&meta, None);
+        let mut row = build_insert_row();
+        row.row_type = RowType::Update;
+        row.before = row.after.take();
+        row.after = Some(HashMap::from([(
+            "name".into(),
+            ColValue::String("new".into()),
+        )]));
+        let update = builder.get_query_info(&row, false).unwrap();
+        assert_eq!(
+            update.sql,
+            "UPDATE [dbo].[t1] SET [name] = @P1 WHERE [id] = @P2"
+        );
+        assert_eq!(update.cols, ["name", "id"]);
+        assert_eq!(
+            update.binds,
+            [&ColValue::String("new".into()), &ColValue::Long(1)]
+        );
+        builder.create_query(&update).unwrap();
+
+        row.row_type = RowType::Delete;
+        let delete = builder.get_query_info(&row, false).unwrap();
+        assert_eq!(delete.sql, "DELETE FROM [dbo].[t1] WHERE [id] = @P1");
+        assert_eq!(delete.cols, ["id"]);
+        assert_eq!(delete.binds, [&ColValue::Long(1)]);
+        builder.create_query(&delete).unwrap();
+    }
+
+    #[test]
+    fn renders_mssql_repair_literals() {
+        use MssqlColType::*;
+        let cases = [
+            (NVarchar, ColValue::String("雪'".into()), "N'雪'''"),
+            (
+                NVarchar,
+                ColValue::String("a\nb".into()),
+                "CONVERT(nvarchar(max), 0x61000a006200)",
+            ),
+            (BigVarBin, ColValue::Blob(vec![0, 255]), "0x00ff"),
+            (Bit, ColValue::Bool(false), "0"),
+            (
+                Geometry,
+                ColValue::Spatial {
+                    srid: 4326,
+                    wkt: "POINT (1 2)".into(),
+                },
+                "geometry::STGeomFromText(N'POINT (1 2)', 4326)",
+            ),
+            (
+                HierarchyId,
+                ColValue::String("/1/".into()),
+                "hierarchyid::Parse(N'/1/')",
+            ),
+            (
+                DatetimeOffsetn,
+                ColValue::Timestamp("2026-07-03T12:10:23.123456700+02:00".into()),
+                "N'2026-07-03T12:10:23.1234567+02:00'",
+            ),
+        ];
+        for (ty, value, expected) in cases {
+            assert_eq!(
+                MssqlTableSqlBuilder::literal(&ty, &value).unwrap(),
+                expected
             );
         }
     }

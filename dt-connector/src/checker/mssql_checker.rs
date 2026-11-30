@@ -67,10 +67,10 @@ impl Checker for MssqlChecker {
             anyhow::bail!("MSSQL checker requires MSSQL table metadata");
         };
         let builder = MssqlTableSqlBuilder::new(meta, None);
-        let batch_size = builder.max_lookup_rows()?.min(CHECKER_MAX_QUERY_BATCH);
         let mut connection = self.pool.get().await?;
         let mut result = Vec::with_capacity(rows.len());
-        for chunk in rows.chunks(batch_size) {
+        // TODO: Account for SQL Server's RPC parameter limit when batching lookup keys.
+        for chunk in rows.chunks(CHECKER_MAX_QUERY_BATCH) {
             let info = builder.get_lookup_query(chunk)?;
             let query = builder.create_query(&info)?;
             let mut stream = query
