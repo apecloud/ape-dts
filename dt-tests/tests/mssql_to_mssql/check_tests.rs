@@ -75,4 +75,10 @@ mod test {
     async fn check_rules_filter_test() {
         TestBase::run_check_test("mssql_to_mssql/check/rules_filter_test").await;
     }
+
+    #[tokio::test]
+    #[serial]
+    async fn check_output_revise_sql_test() {
+        TestBase::run_check_test("mssql_to_mssql/check/output_revise_sql_test").await;
+    }
 }

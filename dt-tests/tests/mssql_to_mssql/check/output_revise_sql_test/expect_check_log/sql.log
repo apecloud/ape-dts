@@ -1,0 +1,2 @@
+INSERT INTO [ape_dts].[dbo].[check_revise] ([id], [val]) VALUES (3, NULL);
+UPDATE [ape_dts].[dbo].[check_revise] SET [val] = 20 WHERE [id] = 2 AND [val] = 99;

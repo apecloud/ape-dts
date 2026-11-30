@@ -1,3 +1,6 @@
+#[path = "mssql_revise_sql.rs"]
+mod revise_sql;
+
 use std::collections::HashSet;
 
 use anyhow::{bail, Context};
@@ -449,6 +452,38 @@ mod tests {
                 ("name".to_string(), ColValue::String("n1".to_string())),
             ])),
         )
+    }
+
+    #[test]
+    fn mssql_repair_respects_identity_computed_columns_and_target_keys() {
+        let mut meta = build_tb_meta();
+        meta.basic.db = "target]db".into();
+        meta.identity_col = Some("id".into());
+        meta.computed_cols.insert("code".into());
+        let builder = MssqlTableSqlBuilder::new(&meta, None);
+        let mut row = build_insert_row();
+        let table = "[target]]db].[dbo].[t1]";
+        let insert = builder.get_revise_sql(&row, false).unwrap().unwrap();
+        assert!(insert.contains(&format!(
+            "INSERT INTO {table} ([id], [name]) VALUES (1, N'n1');"
+        )));
+        assert!(insert.starts_with(&format!("SET IDENTITY_INSERT {table} ON;")));
+        assert!(insert.ends_with(&format!("SET IDENTITY_INSERT {table} OFF;")));
+
+        row.row_type = RowType::Update;
+        row.before = row.after.clone();
+        row.require_before_mut()
+            .unwrap()
+            .insert("name".into(), ColValue::None);
+        let sql = builder.get_revise_sql(&row, false).unwrap().unwrap();
+        assert_eq!(
+            sql,
+            format!("UPDATE {table} SET [name] = N'n1' WHERE [id] = 1;")
+        );
+        let sql = builder.get_revise_sql(&row, true).unwrap().unwrap();
+        assert!(sql.ends_with("WHERE [id] = 1 AND [code] = N'xx' AND [name] IS NULL;"));
+        row.require_after_mut().unwrap().remove("name");
+        assert!(builder.get_revise_sql(&row, false).unwrap().is_none());
     }
 
     #[test]

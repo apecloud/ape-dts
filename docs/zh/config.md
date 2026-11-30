@@ -206,7 +206,7 @@ snapshot-and-CDC，包括集群只加密场景；MongoDB TLS 测试覆盖 `requi
 - Standalone snapshot check 支持 MySQL、PostgreSQL、MSSQL、MongoDB；standalone struct check
   支持 MySQL、PostgreSQL、MSSQL、MongoDB。
 - Inline snapshot check 支持 MySQL、PostgreSQL、MSSQL、MongoDB 写入目标。
-- MSSQL snapshot 校验支持差异日志，需使用 `output_revise_sql=false`。
+- MSSQL snapshot 校验开启 `[checker_output].output_revise_sql=true` 后，将修复用的 INSERT 和 UPDATE 写入 `sql.log`。只有计算列或标识列存在差异时，仅记录差异日志。
 - inline CDC reconciliation 不使用 `recheck_count` 和 `recheck_interval_secs`。
 - Retry buffer 达到行数或内存上限时，不会丢弃检查结果；新发现的不一致会跳过重试并立即输出。
 

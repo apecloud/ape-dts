@@ -176,14 +176,6 @@ impl TaskConfig {
                 )
             };
 
-            if sinker_basic.db_type == DbType::Mssql
-                && extractor_basic.extract_type == ExtractType::Snapshot
-                && checker_cfg.output.output_revise_sql
-            {
-                bail!(DtError::invalid_config(
-                    "MSSQL snapshot check does not support output_revise_sql"
-                ));
-            }
             if checker_cfg.sample_percent.is_some()
                 && !matches!(
                     task_type,

@@ -21,7 +21,7 @@ use dt_common::{
         col_value::ColValue,
         ddl_meta::ddl_data::DdlData,
         dt_data::{DtData, DtItem},
-        mssql::mssql_tb_meta::MssqlTbMeta,
+        mssql::{mssql_query_builder::MssqlTableSqlBuilder, mssql_tb_meta::MssqlTbMeta},
         mysql::mysql_tb_meta::MysqlTbMeta,
         pg::pg_tb_meta::PgTbMeta,
         position::Position,
@@ -195,8 +195,8 @@ impl CheckerTbMeta {
             }};
         }
         match self {
-            CheckerTbMeta::Mssql(_) => {
-                anyhow::bail!("MSSQL snapshot check does not support revise SQL")
+            CheckerTbMeta::Mssql(meta) => {
+                MssqlTableSqlBuilder::new(meta, None).get_revise_sql(row_data, match_full_row)
             }
             CheckerTbMeta::Mysql(meta) => build_query!(meta, new_for_mysql),
             CheckerTbMeta::Pg(meta) => build_query!(meta, new_for_pg),

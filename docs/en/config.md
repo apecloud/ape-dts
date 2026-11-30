@@ -219,7 +219,7 @@ Notes:
 - Standalone snapshot check supports MySQL, PostgreSQL, MSSQL, and MongoDB targets. Standalone struct check
   supports MySQL, PostgreSQL, MSSQL, and MongoDB.
 - Inline snapshot check supports MySQL, PostgreSQL, MSSQL, and MongoDB write targets.
-- MSSQL snapshot checks support difference logs. Leave `output_revise_sql=false`.
+- MSSQL snapshot checks can write repair INSERT and UPDATE statements to `sql.log` with `[checker_output].output_revise_sql=true`. Differences confined to computed or identity columns produce only a difference log.
 - `recheck_count` and `recheck_interval_secs` are not used by inline CDC reconciliation.
 - When either retry-buffer limit is reached, the checker does not drop the result; newly found
   inconsistencies skip retry and are finalized immediately.
