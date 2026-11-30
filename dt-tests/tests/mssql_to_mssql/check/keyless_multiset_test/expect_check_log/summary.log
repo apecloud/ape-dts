@@ -1,1 +1,0 @@
-{"start_time":"","end_time":"","is_consistent":false,"checked_count":7,"miss_count":2,"diff_count":0,"skip_count":0,"tables":[{"db":"ape_dts","schema":"dbo","tb":"keyless_multiset","checked_count":7,"miss_count":2,"diff_count":0,"skip_count":0}]}

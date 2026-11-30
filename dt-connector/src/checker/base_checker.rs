@@ -66,28 +66,6 @@ mod retry_buffer;
 
 use retry_buffer::RetryBuffer;
 
-// Stable column order and explicit NULLs identify a row across lookup batches.
-pub(super) fn full_row_identity(row: &RowData, meta: &RdbTbMeta) -> Result<Vec<u8>> {
-    let values = row.require_after()?;
-    let identity = meta
-        .id_cols
-        .iter()
-        .map(|col| {
-            values
-                .get(col)
-                .with_context(|| format!("missing full-row lookup column {col}"))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::to_vec(&(
-        &row.db,
-        &row.schema,
-        &row.tb,
-        identity,
-    ))?)
-}
-
-pub type FullRowMatches = HashMap<Vec<u8>, (i64, RowData)>;
-
 pub const CHECKER_MAX_QUERY_BATCH: usize = 1000;
 
 pub(super) fn is_summary_consistent(summary: &CheckSummaryLog, init_failed: bool) -> bool {
@@ -103,10 +81,6 @@ pub enum CheckerTbMeta {
 }
 
 impl CheckerTbMeta {
-    fn uses_full_row_lookup(&self) -> bool {
-        matches!(self, Self::Mssql(meta) if meta.basic.order_cols.is_empty() || meta.basic.id_cols != meta.basic.order_cols)
-    }
-
     pub fn basic(&self) -> &RdbTbMeta {
         match self {
             CheckerTbMeta::Mssql(m) => &m.basic,
@@ -415,14 +389,6 @@ pub trait Checker: Send + Sync + 'static {
         table_meta: Arc<CheckerTbMeta>,
         lookup_rows: &[&RowData],
     ) -> Result<Vec<RowData>>;
-    async fn fetch_full_row_matches(
-        &mut self,
-        _meta: &CheckerTbMeta,
-        _rows: &[&RowData],
-    ) -> Result<FullRowMatches> {
-        anyhow::bail!("full-row occurrence lookup is unavailable for this checker")
-    }
-
     async fn refresh_meta(&mut self, _data: &[DdlData]) -> Result<()> {
         Ok(())
     }
@@ -898,7 +864,6 @@ struct DataChecker<C: Checker> {
     checker: C,
     task_id: String,
     ctx: CheckContext,
-    source_occurrences: Option<sqlx::SqliteConnection>,
     retry_buffer: RetryBuffer,
     retry_next_at: Option<Instant>,
     store: IndexMap<CheckerStoreKey, CheckEntry>,
@@ -945,7 +910,6 @@ impl<C: Checker> DataChecker<C> {
             checker,
             task_id,
             ctx,
-            source_occurrences: None,
             retry_buffer,
             retry_next_at: None,
             store: IndexMap::new(),
@@ -1521,7 +1485,6 @@ mod tests {
             .retry_buffer
             .try_push(retry_buffer::RetryItem {
                 row: build_row(1),
-                occurrence: None,
                 retries_left: 1,
                 next_retry_at: Instant::now(),
             })
@@ -1550,7 +1513,6 @@ mod tests {
             .retry_buffer
             .try_push(retry_buffer::RetryItem {
                 row: build_row(1),
-                occurrence: None,
                 retries_left: 2,
                 next_retry_at: Instant::now(),
             })

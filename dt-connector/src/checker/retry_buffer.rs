@@ -6,7 +6,6 @@ use tokio::time::Instant;
 #[derive(Debug)]
 pub(super) struct RetryItem {
     pub row: RowData,
-    pub occurrence: Option<i64>,
     pub retries_left: u32,
     pub next_retry_at: Instant,
 }
@@ -121,7 +120,6 @@ mod tests {
     fn item(id: i32) -> RetryItem {
         RetryItem {
             row: row(id),
-            occurrence: None,
             retries_left: 1,
             next_retry_at: Instant::now(),
         }
