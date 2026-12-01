@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub struct CheckLog {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub db: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub schema: String,
     pub tb: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -20,7 +21,11 @@ pub struct CheckLog {
     pub target_schema: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_tb: Option<String>,
-    #[serde(serialize_with = "SerializeUtil::ordered_map")]
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        serialize_with = "SerializeUtil::ordered_map"
+    )]
     pub id_col_values: HashMap<String, Option<String>>,
     // diff_col_values is empty means no diff, is miss
     #[serde(
@@ -321,6 +326,12 @@ mod tests {
         let mut log_with_db = log;
         log_with_db.db = "db1".to_string();
         assert_eq!(json_line(&log_with_db)["db"], "db1");
+
+        log_with_db.id_col_values.clear();
+        let without_ids = json_line(&log_with_db);
+        assert!(without_ids.get("id_col_values").is_none());
+        let parsed: CheckLog = serde_json::from_value(without_ids).unwrap();
+        assert!(parsed.id_col_values.is_empty());
 
         let legacy =
             CheckLog::from_str(r#"{"schema":"s1","tb":"t1","id_col_values":{"id":"1"}}"#).unwrap();

@@ -158,6 +158,7 @@ snapshot-and-CDC，包括集群只加密场景；MongoDB TLS 测试覆盖 `requi
 | app_name                       | 连接应用名，当前用于 MongoDB                                                                                      | APE_DTS                  | APE_DTS                                                     |
 | is_direct_connection           | MongoDB driver 的 `directConnection` 选项                                                                         | true                     | 不设置（使用 driver 默认行为）                              |
 | is_cluster                     | Redis 是否使用集群模式                                                                                            | true                     | 不设置或空（根据实际连接的 Redis 节点自动判断）             |
+| ttl_tolerance_ms               | 仅用于 Redis 独立 snapshot check：到期时间比较允许的误差（毫秒）                                                  | 1000                     | 10000                                                       |
 | mongo_require_shard_key_filter | MongoDB update/delete/upsert filter 缺少完整目标 shard key 时是否提前失败                                         | true                     | true                                                        |
 
 ## Redis 目标端集群模式
@@ -188,27 +189,28 @@ snapshot-and-CDC，包括集群只加密场景；MongoDB TLS 测试覆盖 `requi
 - inline CDC：使用 `extract_type=cdc`、`[sinker].sink_type=write`，并设置
   `[checker_cdc].is_enabled=true`。写入后通过 CDC checker queue 异步校验。
 
-| 配置                    | 作用                          | 示例  | 默认                  |
-| :---------------------- | :---------------------------- | :---- | :-------------------- |
-| batch_size              | 单次 checker 查询的最大行数   | 200   | 200                   |
-| sample_percent          | snapshot/CDC 校验的百分比抽样 | 25    | 空（校验全部行/变更） |
-| recheck_count           | 临时不一致的重试次数          | 4     | 0                     |
-| recheck_interval_secs   | 重试间隔（秒）                | 5     | 0                     |
-| recheck_queue_size      | 待重试行数上限                | 10000 | 10000                 |
-| recheck_queue_memory_mb | 待重试数据内存上限（MiB）     | 256   | 256                   |
+| 配置                    | 作用                                                  | 示例  | 默认                  |
+| :---------------------- | :---------------------------------------------------- | :---- | :-------------------- |
+| batch_size              | 单次 checker 查询的最大行数                           | 200   | 200                   |
+| sample_percent          | snapshot/CDC 校验的百分比抽样                         | 25    | 空（校验全部行/变更） |
+| recheck_count           | 临时不一致的重试次数                                  | 4     | 0                     |
+| recheck_interval_secs   | 重试间隔（秒）                                        | 5     | 0                     |
+| recheck_queue_size      | 待重试行数上限          | 10000 | 10000                 |
+| recheck_queue_memory_mb | 待重试数据内存上限（MiB） | 256   | 256                   |
 
 说明：
 
 - checker 仅支持 `[pipeline].pipeline_type=basic`。
 - `sample_percent` 有效范围为 `1..=100`，只适用于 snapshot check 和 inline CDC check。
-  Standalone snapshot 对 MySQL、PostgreSQL、MSSQL、MongoDB 源端在抽取阶段采样；inline snapshot/CDC 会完整写入，再在 fetch 目标数据前按
+  Standalone snapshot 对 MySQL、PostgreSQL、MSSQL、MongoDB 源端在抽取阶段采样。Redis 完整读取 RDB，在比较时按 DB/key hash 采样。inline snapshot/CDC 会完整写入，再在 fetch 目标数据前按
   key hash 确定性采样。
-- Standalone snapshot check 支持 MySQL、PostgreSQL、MSSQL、MongoDB；standalone struct check
+- Standalone snapshot check 支持 MySQL、PostgreSQL、MSSQL、MongoDB、Redis；standalone struct check
   支持 MySQL、PostgreSQL、MSSQL、MongoDB。
 - Inline snapshot check 支持 MySQL、PostgreSQL、MSSQL、MongoDB 写入目标。
 - MSSQL snapshot 校验开启 `[checker_output].output_revise_sql=true` 后，将修复用的 INSERT 和 UPDATE 写入 `sql.log`。只有计算列或标识列存在差异时，仅记录差异日志。
 - inline CDC reconciliation 不使用 `recheck_count` 和 `recheck_interval_secs`。
-- Retry buffer 达到行数或内存上限时，不会丢弃检查结果；新发现的不一致会跳过重试并立即输出。
+- MySQL/PostgreSQL/MongoDB 行数据校验的 retry buffer 达到行数或内存上限时，不会丢弃结果；
+  新发现的不一致会跳过重试并立即输出。Redis 重试保留当前输入批次，不使用这两个配置。
 
 ## Standalone 目标示例
 
