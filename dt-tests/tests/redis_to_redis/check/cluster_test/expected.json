@@ -1,0 +1,11 @@
+{
+  "checked_count": 3,
+  "miss": [
+    "0:{third}missing"
+  ],
+  "diff": {
+    "0:{second}diff": [
+      "value"
+    ]
+  }
+}

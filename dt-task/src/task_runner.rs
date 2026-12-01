@@ -45,7 +45,7 @@ use dt_common::{
         FlushableMonitor,
     },
     runtime_trace,
-    utils::sql_util::SqlUtil,
+    utils::{redis_util::RedisEndpoint, sql_util::SqlUtil},
 };
 use dt_connector::{
     checker::base_checker::CheckContext,
@@ -804,7 +804,7 @@ impl TaskRunner {
             if checker.is_async() {
                 bail!("standalone check must not use async checker runtime");
             }
-            Ok(Box::new(CheckerPipeline::new(pipeline, checker)) as Box<dyn Pipeline + Send>)
+            Ok(Box::new(CheckerPipeline::new(pipeline, checker).await) as Box<dyn Pipeline + Send>)
         } else {
             Ok(Box::new(pipeline) as Box<dyn Pipeline + Send>)
         }
@@ -1171,6 +1171,29 @@ impl TaskRunner {
                         "MongoChecker",
                     ))))
                 }
+            }
+            DbType::Redis => {
+                let target =
+                    RedisEndpoint::new(&checker_url, &checker_auth, checker_target.is_cluster)
+                        .await?;
+                let router = self.config.build_router()?;
+                let SinkerConfig::Redis {
+                    ttl_tolerance_ms, ..
+                } = &self.config.sinker
+                else {
+                    bail!(DtError::invalid_config(
+                        "Redis checker requires a Redis sinker configuration"
+                    ));
+                };
+                let checker = dt_connector::checker::redis_checker::RedisChecker::new(
+                    target,
+                    self.config.build_filter()?,
+                    router,
+                    cfg,
+                    *ttl_tolerance_ms,
+                    build_check_context(None, None, None, false),
+                )?;
+                Ok(Some(CheckerHandle::Direct(checker.into())))
             }
             _ => bail!(DtError::invalid_config(format!(
                 "checker is not supported for database type: {checker_db_type}"
