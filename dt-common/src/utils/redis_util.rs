@@ -1,20 +1,25 @@
-use regex::Regex;
-use std::{collections::HashMap, str::FromStr};
+use std::{collections::HashMap, str::FromStr, time::Duration};
 
 use anyhow::{bail, Context};
-use redis::{Connection, ConnectionLike, Value};
+use redis::{
+    aio::MultiplexedConnection, AsyncConnectionConfig, Cmd, Connection, ConnectionLike,
+    FromRedisValue, Value,
+};
+use regex::Regex;
 use url::Url;
 
-use crate::config::{
-    connection_auth_config::ConnectionAuthConfig,
-    ssl_config::{SslConfig, SslMode},
-};
-use crate::error::Error;
-use crate::log_info;
-use crate::meta::redis::{
-    cluster_node::ClusterNode,
-    command::{cmd_encoder::CmdEncoder, key_parser::KeyParser},
-    redis_object::RedisCmd,
+use crate::{
+    config::{
+        connection_auth_config::ConnectionAuthConfig,
+        ssl_config::{SslConfig, SslMode},
+    },
+    error::Error,
+    log_info,
+    meta::redis::{
+        cluster_node::ClusterNode,
+        command::{cmd_encoder::CmdEncoder, key_parser::KeyParser},
+        redis_object::RedisCmd,
+    },
 };
 
 pub struct RedisUtil {}
@@ -32,15 +37,20 @@ impl RedisUtil {
         url: &str,
         connection_auth: &ConnectionAuthConfig,
     ) -> anyhow::Result<redis::Connection> {
+        Self::create_redis_client(url, connection_auth)?
+            .get_connection()
+            .context("failed to connect to Redis")
+    }
+
+    fn create_redis_client(
+        url: &str,
+        connection_auth: &ConnectionAuthConfig,
+    ) -> anyhow::Result<redis::Client> {
         let resolved = Self::resolve_connection_config(url, connection_auth)?;
-        let client = resolved
+        resolved
             .ssl_config
             .apply_redis(&resolved.url)
-            .with_context(|| format!("invalid redis TLS configuration: [{}]", url))?;
-        let conn = client
-            .get_connection()
-            .with_context(|| format!("can not connect redis: [{}]", url))?;
-        Ok(conn)
+            .context("invalid Redis TLS configuration")
     }
 
     pub fn resolve_connection_config(
@@ -93,12 +103,12 @@ impl RedisUtil {
             Self::send_cmd(conn, &["INFO", "cluster"])
                 .ok()
                 .and_then(|value| Self::parse_result_as_string(value).ok())
-                .is_some_and(|values| {
-                    values
-                        .iter()
-                        .any(|value| value.contains("cluster_enabled:1"))
-                })
+                .is_some_and(|values| values.iter().any(|info| Self::is_cluster_info(info)))
         }
+    }
+
+    fn is_cluster_info(info: &str) -> bool {
+        info.lines().any(|line| line.trim() == "cluster_enabled:1")
     }
 
     pub fn send_cmd(conn: &mut Connection, cmd: &[&str]) -> anyhow::Result<Value> {
@@ -114,9 +124,7 @@ impl RedisUtil {
         let value = conn.req_packed_command(&CmdEncoder::encode(&cmd))?;
         if let redis::Value::BulkString(data) = value {
             let nodes_str = String::from_utf8(data)?;
-            let nodes = Self::parse_cluster_nodes(&nodes_str)?;
-            let master_nodes = nodes.into_iter().filter(|i| i.is_master).collect();
-            Ok(master_nodes)
+            Self::parse_cluster_master_nodes(&nodes_str)
         } else {
             bail! {Error::RedisResultError(
                 "can not get redis cluster nodes".into(),
@@ -224,6 +232,13 @@ impl RedisUtil {
         res
     }
 
+    fn parse_cluster_master_nodes(nodes_str: &str) -> anyhow::Result<Vec<ClusterNode>> {
+        Ok(Self::parse_cluster_nodes(nodes_str)?
+            .into_iter()
+            .filter(|node| node.is_master)
+            .collect())
+    }
+
     fn parse_cluster_nodes(nodes_str: &str) -> anyhow::Result<Vec<ClusterNode>> {
         let mut all_slots_count = 0;
         let mut parsed_nodes = Vec::new();
@@ -327,6 +342,157 @@ impl RedisUtil {
         } else {
             Ok(parsed_nodes)
         }
+    }
+}
+
+struct RedisEndpointNode {
+    id: String,
+    conn: MultiplexedConnection,
+    db: i64,
+}
+
+pub struct RedisEndpoint {
+    nodes: Vec<RedisEndpointNode>,
+    slots: Vec<usize>,
+}
+
+impl RedisEndpoint {
+    pub async fn new(
+        url: &str,
+        auth: &ConnectionAuthConfig,
+        is_cluster: Option<bool>,
+    ) -> anyhow::Result<Self> {
+        let mut seed = Self::connect(url, auth).await?;
+        let cluster = match is_cluster {
+            Some(cluster) => cluster,
+            None => {
+                let info: String = redis::cmd("INFO")
+                    .arg("cluster")
+                    .query_async(&mut seed)
+                    .await
+                    .context("failed to read Redis cluster configuration")?;
+                RedisUtil::is_cluster_info(&info)
+            }
+        };
+        if !cluster {
+            // Start with DB 0 even when the URL specifies a different database.
+            redis::cmd("SELECT")
+                .arg(0)
+                .query_async::<()>(&mut seed)
+                .await?;
+            return Ok(Self {
+                nodes: vec![RedisEndpointNode {
+                    id: String::new(),
+                    conn: seed,
+                    db: 0,
+                }],
+                slots: Vec::new(),
+            });
+        }
+
+        let topology: String = redis::cmd("CLUSTER")
+            .arg("NODES")
+            .query_async(&mut seed)
+            .await
+            .context("failed to read Redis master topology")?;
+        let mut masters = RedisUtil::parse_cluster_master_nodes(&topology)?;
+        masters.sort_by(|a, b| a.address.cmp(&b.address));
+        let mut slots = vec![usize::MAX; SLOTS_COUNT];
+        let mut nodes = Vec::with_capacity(masters.len());
+        for master in masters {
+            for slot in master.slots {
+                let destination = &mut slots[usize::from(slot)];
+                anyhow::ensure!(
+                    *destination == usize::MAX,
+                    "Redis slot has multiple masters"
+                );
+                *destination = nodes.len();
+            }
+            let url = RedisUtil::replace_url_address(url, &master.host, master.port.parse()?)?;
+            nodes.push(RedisEndpointNode {
+                id: master.address,
+                conn: Self::connect(&url, auth).await?,
+                db: 0,
+            });
+        }
+        anyhow::ensure!(
+            !nodes.is_empty() && !slots.contains(&usize::MAX),
+            "Redis master topology does not cover every slot"
+        );
+        Ok(Self { nodes, slots })
+    }
+
+    async fn connect(
+        url: &str,
+        auth: &ConnectionAuthConfig,
+    ) -> anyhow::Result<MultiplexedConnection> {
+        RedisUtil::create_redis_client(url, auth)?
+            .get_multiplexed_async_connection_with_config(
+                &AsyncConnectionConfig::new()
+                    .set_connection_timeout(Duration::from_secs(30))
+                    .set_response_timeout(Duration::from_secs(30)),
+            )
+            .await
+            .context("failed to connect to Redis endpoint")
+    }
+
+    pub fn is_cluster(&self) -> bool {
+        !self.slots.is_empty()
+    }
+
+    pub fn node_ids(&self) -> Vec<String> {
+        self.nodes.iter().map(|node| node.id.clone()).collect()
+    }
+
+    pub async fn query<T: FromRedisValue>(
+        &mut self,
+        db: i64,
+        key: &[u8],
+        cmd: &Cmd,
+    ) -> anyhow::Result<T> {
+        cmd.query_async(self.connection(db, key).await?)
+            .await
+            .context("Redis query failed")
+    }
+
+    pub async fn pipeline<T: FromRedisValue>(
+        &mut self,
+        db: i64,
+        key: &[u8],
+        pipeline: &redis::Pipeline,
+    ) -> anyhow::Result<T> {
+        pipeline
+            .query_async(self.connection(db, key).await?)
+            .await
+            .context("Redis pipeline query failed")
+    }
+
+    async fn connection(
+        &mut self,
+        db: i64,
+        key: &[u8],
+    ) -> anyhow::Result<&mut MultiplexedConnection> {
+        if db < 0 || (self.is_cluster() && db != 0) {
+            bail!("invalid logical database for Redis endpoint: {db}");
+        }
+        let index = if self.is_cluster() {
+            self.slots[usize::from(KeyParser::calc_slot(key))]
+        } else {
+            0
+        };
+        let node = self
+            .nodes
+            .get_mut(index)
+            .context("missing Redis master connection")?;
+        if node.db != db {
+            redis::cmd("SELECT")
+                .arg(db)
+                .query_async::<()>(&mut node.conn)
+                .await
+                .context("failed to select Redis database")?;
+            node.db = db;
+        }
+        Ok(&mut node.conn)
     }
 }
 

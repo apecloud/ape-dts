@@ -149,9 +149,26 @@ impl TaskConfig {
         let filter = Self::load_filter_config(&loader)?;
         let router = Self::load_router_config(&loader)?;
         let parallelizer = Self::load_parallelizer_config(&loader, &sinker_basic, &pipeline)?;
+        if matches!(sinker_basic.sink_type, SinkType::Check)
+            && (sinker_basic.db_type == DbType::Redis || extractor_basic.db_type == DbType::Redis)
+            && (sinker_basic.db_type != DbType::Redis
+                || extractor_basic.db_type != DbType::Redis
+                || !matches!(extractor_basic.extract_type, ExtractType::Snapshot))
+        {
+            bail!(Error::ConfigError(
+                "Redis check requires a standalone Redis-to-Redis snapshot task".into()
+            ));
+        }
         let checker =
             Self::load_checker_config(&loader, &extractor_basic.extract_type, &sinker_basic)?;
         if let Some(checker_cfg) = checker.as_ref() {
+            if sinker_basic.db_type == DbType::Redis
+                && (checker_cfg.output.output_full_row || checker_cfg.output.output_revise_sql)
+            {
+                bail!(Error::ConfigError(
+                    "Redis check does not support output_full_row or output_revise_sql".into()
+                ));
+            }
             let task_type = if matches!(extractor_basic.extract_type, ExtractType::CheckLog)
                 && matches!(sinker_basic.sink_type, SinkType::Check)
                 && matches!(
@@ -303,7 +320,7 @@ impl TaskConfig {
                 (
                     TaskKind::Snapshot,
                     SinkType::Check,
-                    DbType::Mysql | DbType::Pg | DbType::Mongo,
+                    DbType::Mysql | DbType::Pg | DbType::Mongo | DbType::Redis,
                 ) => Some(CheckMode::Standalone),
                 (TaskKind::Snapshot, SinkType::Write, db_type)
                     if Self::write_sink_supports_inline_checker(db_type) =>
@@ -811,12 +828,26 @@ impl TaskConfig {
             },
 
             DbType::Redis => match sink_type {
-                SinkType::Write => SinkerConfig::Redis {
+                SinkType::Write | SinkType::Check => SinkerConfig::Redis {
                     url,
                     connection_auth,
                     batch_size,
                     method: loader.get_optional(SINKER, "method"),
                     is_cluster,
+                    ttl_tolerance_ms: loader
+                        .ini
+                        .get(SINKER, "ttl_tolerance_ms")
+                        .filter(|value| !value.is_empty())
+                        .map(|value| {
+                            value.parse().map_err(|_| {
+                                Error::ConfigError(
+                                    "[sinker].ttl_tolerance_ms must be a nonnegative integer"
+                                        .into(),
+                                )
+                            })
+                        })
+                        .transpose()?
+                        .unwrap_or(super::sinker_config::DEFAULT_REDIS_TTL_TOLERANCE_MS),
                 },
 
                 SinkType::Statistic => SinkerConfig::RedisStatistic {
@@ -1413,6 +1444,48 @@ parallel_type={parallel_type}
         let result = TaskConfig::new(config_path.to_str().unwrap());
         fs::remove_file(config_path).unwrap();
         result
+    }
+
+    #[test]
+    fn redis_standalone_check_config_preserves_other_modes() {
+        let ini = "[extractor]\ndb_type=redis\nextract_type=snapshot\nurl=redis://127.0.0.1:6380\n[sinker]\ndb_type=redis\nsink_type=check\nurl=redis://127.0.0.1:6390\nttl_tolerance_ms=250\n[checker]\n[parallelizer]\nparallel_type=redis\n";
+        let config = load_temp_task_config(ini).unwrap();
+        assert!(config.task_type().unwrap().is_standalone_snapshot_check());
+        assert!(matches!(
+            config.sinker,
+            SinkerConfig::Redis {
+                ttl_tolerance_ms: 250,
+                ..
+            }
+        ));
+        assert!(matches!(
+            load_temp_task_config(&ini.replace("ttl_tolerance_ms=250\n", ""))
+                .unwrap()
+                .sinker,
+            SinkerConfig::Redis {
+                ttl_tolerance_ms: 10000,
+                ..
+            }
+        ));
+        for (from, to) in [
+            ("extract_type=snapshot", "extract_type=cdc"),
+            ("ttl_tolerance_ms=250", "ttl_tolerance_ms=-1"),
+            (
+                "[checker]",
+                "[checker_output]\noutput_full_row=true\n[checker]",
+            ),
+            (
+                "[checker]",
+                "[checker_output]\noutput_revise_sql=true\n[checker]",
+            ),
+        ] {
+            assert!(
+                load_temp_task_config(&ini.replace(from, to)).is_err(),
+                "{to}"
+            );
+        }
+        let inline = ini.replace("sink_type=check", "sink_type=write");
+        assert!(load_temp_task_config(&inline).is_err());
     }
 
     #[test]

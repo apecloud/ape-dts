@@ -10,13 +10,22 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct CheckLog {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub db: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub schema: String,
     pub tb: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_db: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_schema: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_tb: Option<String>,
-    #[serde(serialize_with = "SerializeUtil::ordered_map")]
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        serialize_with = "SerializeUtil::ordered_map"
+    )]
     pub id_col_values: HashMap<String, Option<String>>,
     // diff_col_values is empty means no diff, is miss
     #[serde(
@@ -74,8 +83,14 @@ pub struct CheckSummaryLog {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct CheckTableSummaryLog {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub db: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub schema: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tb: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_db: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_schema: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -117,7 +132,9 @@ impl CheckSummaryLog {
 
     pub fn merge_table(&mut self, table: CheckTableSummaryLog) {
         if let Some(existing) = self.tables.iter_mut().find(|existing| {
-            existing.schema == table.schema
+            existing.db == table.db
+                && existing.target_db == table.target_db
+                && existing.schema == table.schema
                 && existing.tb == table.tb
                 && existing.target_schema == table.target_schema
                 && existing.target_tb == table.target_tb
@@ -134,12 +151,16 @@ impl CheckSummaryLog {
     pub fn sort_tables(&mut self) {
         self.tables.sort_by(|a, b| {
             (
+                a.db.as_str(),
+                a.target_db.as_deref(),
                 a.schema.as_str(),
                 a.tb.as_str(),
                 a.target_schema.as_deref(),
                 a.target_tb.as_deref(),
             )
                 .cmp(&(
+                    b.db.as_str(),
+                    b.target_db.as_deref(),
                     b.schema.as_str(),
                     b.tb.as_str(),
                     b.target_schema.as_deref(),
@@ -247,6 +268,8 @@ mod tests {
     #[test]
     fn checker_logs_keep_expected_json_shape() {
         let log = CheckLog {
+            db: String::new(),
+            target_db: None,
             schema: "src_s".to_string(),
             tb: "src_t".to_string(),
             target_schema: Some("dst_s".to_string()),
@@ -288,6 +311,21 @@ mod tests {
                 }
             })
         );
+
+        let mut log_with_db = log;
+        log_with_db.db = "db1".to_string();
+        assert_eq!(json_line(&log_with_db)["db"], "db1");
+
+        log_with_db.id_col_values.clear();
+        let without_ids = json_line(&log_with_db);
+        assert!(without_ids.get("id_col_values").is_none());
+        let parsed: CheckLog = serde_json::from_value(without_ids).unwrap();
+        assert!(parsed.id_col_values.is_empty());
+
+        let legacy =
+            CheckLog::from_str(r#"{"schema":"s1","tb":"t1","id_col_values":{"id":"1"}}"#).unwrap();
+        assert!(legacy.db.is_empty());
+        assert!(legacy.target_db.is_none());
 
         let key = StructCheckKey::new(StructKey::new(StructKeyType::Index, ["s1", "t1", "idx_1"]));
         let struct_log = StructCheckLog::new(

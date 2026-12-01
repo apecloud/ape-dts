@@ -102,6 +102,11 @@ extractor, parallelizer, pipeline, and sinker when changing data flow.
   [dt-tests/README.md](dt-tests/README.md) and the closest existing suite. Reuse
   its runner, helpers, fixture layout, SQL loading strategy, and isolation rules;
   do not build a parallel integration harness or ad hoc database setup.
+- During development, run only affected `dt-tests` cases or suites by default.
+  Running the complete `dt-tests` regression suite requires explicit user
+  authorization because it consumes substantial local development resources.
+  This includes `--suite all` and equivalent full-suite Cargo/nextest runs;
+  a general request to implement or test a change is not sufficient authorization.
 - Keep comments concise and in English, matching nearby code. Prefer a short
   function-level comment for purpose, non-obvious contracts, or tradeoffs. Add
   inline comments only where the logic needs local explanation; do not narrate

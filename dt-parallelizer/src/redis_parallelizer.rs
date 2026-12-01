@@ -2,6 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use anyhow::bail;
 use async_trait::async_trait;
+use tokio::task::JoinSet;
 
 use dt_common::{
     error::Error,
@@ -117,23 +118,14 @@ impl Parallelizer for RedisParallelizer {
             .iter()
             .filter(|node_data| !node_data.is_empty())
             .count();
-        let mut futures = Vec::new();
-        for sinker in sinkers.iter().take(node_data_items.len()) {
-            let node_data = node_data_items.remove(0);
+        let mut workers = JoinSet::new();
+        for (sinker, node_data) in sinkers.iter().zip(node_data_items) {
             let sinker = sinker.clone();
-            let future = tokio::spawn(async move {
-                sinker
-                    .lock()
-                    .await
-                    .sink_raw(node_data, false)
-                    .await
-                    .unwrap()
-            });
-            futures.push(future);
+            workers.spawn(async move { sinker.lock().await.sink_raw(node_data, false).await });
         }
 
-        for future in futures {
-            future.await.unwrap();
+        while let Some(result) = workers.join_next().await {
+            result??;
         }
         self.base_parallelizer
             .record_workers_per_drain(workers_used)

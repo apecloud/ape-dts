@@ -64,6 +64,8 @@ impl<C: Checker> DataChecker<C> {
         let entry = CheckEntry {
             key,
             log: CheckLog {
+                db: String::new(),
+                target_db: None,
                 schema: source_row.schema.clone(),
                 tb: source_row.tb.clone(),
                 target_schema: target_changed.then(|| target_row.schema.clone()),
@@ -753,6 +755,8 @@ impl<C: Checker> DataChecker<C> {
         };
 
         Ok(CheckLog {
+            db: String::new(),
+            target_db: None,
             schema,
             tb,
             target_schema: schema_changed.then(|| src_row_data.schema.clone()),

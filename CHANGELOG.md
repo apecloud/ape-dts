@@ -30,6 +30,10 @@ Maintenance release based on `release-2.0.26`. Versions now use Cargo-compatible
 
 - [[638]](https://github.com/apecloud/ape-dts/pull/638) - support standalone structure checks for collections, secondary indexes, and shard keys
 
+#### Redis
+
+- [[643]](https://github.com/apecloud/ape-dts/pull/643) - support standalone Redis snapshot checks for standalone and cluster targets
+
 ### Changed
 
 #### MySQL

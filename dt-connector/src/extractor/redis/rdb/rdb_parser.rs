@@ -1,4 +1,4 @@
-use anyhow::bail;
+use anyhow::{bail, Context};
 use sqlx::types::chrono;
 
 use super::{entry_parser::entry_parser::EntryParser, reader::rdb_reader::RdbReader};
@@ -31,6 +31,7 @@ pub struct RdbParser<'a> {
     pub repl_stream_db_id: i64,
     pub now_db_id: i64,
     pub expire_ms: i64,
+    pub expire_at_ms: Option<i64>,
     pub idle: i64,
     pub freq: i64,
 
@@ -151,6 +152,7 @@ impl RdbParser<'_> {
 
             K_FLAG_EXPIRE_MS => {
                 let mut expire_ms = self.reader.read_u64().await? as i64;
+                self.expire_at_ms = Some(expire_ms);
                 expire_ms -= chrono::Utc::now().timestamp_millis();
                 if expire_ms < 0 {
                     expire_ms = 1
@@ -160,6 +162,7 @@ impl RdbParser<'_> {
 
             K_FLAG_EXPIRE => {
                 let mut expire_ms = self.reader.read_u32().await? as i64 * 1000;
+                self.expire_at_ms = Some(expire_ms);
                 expire_ms -= chrono::Utc::now().timestamp_millis();
                 if expire_ms < 0 {
                     expire_ms = 1
@@ -185,26 +188,21 @@ impl RdbParser<'_> {
                     EntryParser::parse_object(&mut self.reader, type_byte, key.clone()).await;
                 self.reader.copy_raw = false;
 
-                if let Err(error) = value {
-                    bail! {Error::RedisRdbError(format!(
-                        "parsing rdb failed, type_byte: {}, key: {}, error: {:?}",
-                        type_byte,
-                        String::from(key),
-                        error
-                    ))}
-                } else {
-                    let mut entry = RedisEntry::new();
-                    entry.is_base = true;
-                    entry.db_id = self.now_db_id;
-                    entry.raw_bytes = self.reader.drain_raw_bytes();
-                    entry.key = key;
-                    entry.value = value.unwrap();
-                    entry.value_type_byte = type_byte;
-                    entry.expire_ms = self.expire_ms;
-                    // reset expire_ms
-                    self.expire_ms = 0;
-                    return Ok(Some(entry));
-                }
+                let value = value.with_context(|| {
+                    Error::RedisRdbError(format!("parsing rdb failed, type_byte: {type_byte}"))
+                })?;
+                let mut entry = RedisEntry::new();
+                entry.is_base = true;
+                entry.db_id = self.now_db_id;
+                entry.raw_bytes = self.reader.drain_raw_bytes();
+                entry.key = key;
+                entry.value = value;
+                entry.value_type_byte = type_byte;
+                entry.expire_ms = self.expire_ms;
+                entry.expire_at_ms = self.expire_at_ms.take();
+                // reset expire_ms
+                self.expire_ms = 0;
+                return Ok(Some(entry));
             }
         }
 
