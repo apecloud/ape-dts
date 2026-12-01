@@ -116,6 +116,7 @@ generated using an incomplete expression-index key.
 | app_name                       | connection application name, currently used by MongoDB                                                                         | APE_DTS                  | APE_DTS                                                                 |
 | is_direct_connection           | MongoDB driver `directConnection` option                                                                                       | true                     | not set (driver default)                                                |
 | is_cluster                     | Redis Cluster mode                                                                                                             | true                     | not set or empty (detect from the connected Redis node)                 |
+| ttl_tolerance_ms               | expiration-time tolerance in milliseconds, only for Redis standalone snapshot checks                                           | 1000                     | 10000                                                                   |
 | mongo_require_shard_key_filter | fail fast when a MongoDB update/delete/upsert filter cannot contain the complete target shard key                              | true                     | true                                                                    |
 
 ## Redis target cluster mode
@@ -164,14 +165,16 @@ Notes:
 
 - Checker tasks support only `[pipeline].pipeline_type=basic`.
 - `sample_percent` accepts `1..=100` and applies only to snapshot checks and inline CDC checks.
-  Standalone snapshot applies sampling during extraction. Inline snapshot/CDC writes every
+  Standalone snapshot applies sampling during extraction; Redis consumes RDB entries and samples
+  comparisons with a stable database/key hash. Inline snapshot/CDC writes every
   row/change and applies deterministic key-hash sampling before target fetch.
-- Standalone snapshot check supports MySQL, PostgreSQL, and MongoDB targets. Standalone struct check
+- Standalone snapshot check supports MySQL, PostgreSQL, MongoDB, and Redis targets. Standalone struct check
   supports MySQL, PostgreSQL, and MongoDB.
 - Inline snapshot check supports MySQL, PostgreSQL, and MongoDB write targets.
 - `recheck_count` and `recheck_interval_secs` are not used by inline CDC reconciliation.
-- When either retry-buffer limit is reached, the checker does not drop the result; newly found
-  inconsistencies skip retry and are finalized immediately.
+- For MySQL/PostgreSQL/MongoDB row checks, when either retry-buffer limit is reached, the checker
+  does not drop the result; newly found inconsistencies skip retry and are finalized immediately.
+  Redis retries retain the current input batch and do not use these retry-buffer settings.
 
 ## Standalone target example
 

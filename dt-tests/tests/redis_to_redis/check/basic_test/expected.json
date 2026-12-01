@@ -1,0 +1,72 @@
+{
+  "checked_count": 19,
+  "miss": [
+    "0:missing"
+  ],
+  "diff": {
+    "0:diff:string": [
+      "value"
+    ],
+    "0:diff:hash": [
+      "value"
+    ],
+    "0:diff:list": [
+      "value"
+    ],
+    "0:diff:set": [
+      "value"
+    ],
+    "0:diff:zset": [
+      "value"
+    ],
+    "0:diff:stream": [
+      "value"
+    ],
+    "0:diff:type": [
+      "type"
+    ],
+    "0:diff:ttl-state": [
+      "ttl"
+    ],
+    "0:diff:ttl-time": [
+      "ttl"
+    ],
+    "0:diff:value-and-ttl": [
+      "ttl",
+      "value"
+    ],
+    "0:stream:metadata": [
+      "value"
+    ]
+  },
+  "value_details": {
+    "0:diff:string": [
+      "value",
+      "other"
+    ],
+    "0:diff:hash": [
+      "field \"f\": value",
+      "field \"f\": other"
+    ],
+    "0:diff:list": [
+      "index 1: b",
+      "index 1: x"
+    ],
+    "0:diff:set": [
+      "member \"c\"",
+      null
+    ],
+    "0:diff:zset": [
+      "member \"b\": 2",
+      "member \"b\": 3"
+    ],
+    "0:diff:stream": [
+      "entry 1-0, field \"f\": value",
+      "entry 1-0, field \"f\": other"
+    ],
+    "0:stream:metadata": [
+      "last-generated-id 9-0",
+      "last-generated-id 8-0"
+    ]
+  }
+}

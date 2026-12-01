@@ -267,6 +267,8 @@ impl<C: Checker> DataChecker<C> {
         CheckEntry {
             key,
             log: CheckLog {
+                db: String::new(),
+                target_db: None,
                 schema: source_row.schema,
                 tb: source_row.tb,
                 target_schema: schema_changed.then_some(lookup_row.schema),
@@ -721,6 +723,8 @@ mod tests {
                     pk: BTreeMap::from([("id".to_string(), ColValue::Long(1))]),
                 },
                 log: CheckLog {
+                    db: String::new(),
+                    target_db: None,
                     schema: "s1".to_string(),
                     tb: "t1".to_string(),
                     target_schema: None,
@@ -749,6 +753,8 @@ mod tests {
                     pk: BTreeMap::from([("id".to_string(), ColValue::Long(2))]),
                 },
                 log: CheckLog {
+                    db: String::new(),
+                    target_db: None,
                     schema: "s1".to_string(),
                     tb: "t1".to_string(),
                     target_schema: None,
@@ -795,6 +801,8 @@ mod tests {
                     pk: BTreeMap::from([("id".to_string(), ColValue::Long(1))]),
                 },
                 log: CheckLog {
+                    db: String::new(),
+                    target_db: None,
                     schema: "s1".to_string(),
                     tb: "t1".to_string(),
                     target_schema: None,

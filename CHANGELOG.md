@@ -30,11 +30,19 @@ Maintenance release based on `release-2.0.26`. Versions now use Cargo-compatible
 
 - [[638]](https://github.com/apecloud/ape-dts/pull/638) - support standalone structure checks for collections, secondary indexes, and shard keys
 
+#### Redis
+
+- [[645]](https://github.com/apecloud/ape-dts/pull/645) - add read-only snapshot checks for standalone Redis and Redis Cluster targets, comparing key types, values, and expiration times
+
 ### Changed
 
 #### MySQL
 
 - [[5fde911e]](https://github.com/apecloud/ape-dts/commit/5fde911e004ffdd34e215a0c53a28039e9f02547) - reduce binlog event-body and decoded-value copies
+
+#### Redis
+
+- [[645]](https://github.com/apecloud/ape-dts/pull/645) - move Redis snapshot TTL calculation from source-side RDB parsing to the sinker just before it sends `RESTORE`. This reduces the delay in target key expiration caused by time spent processing and buffering entries. Keys that have expired by write time are skipped.
 
 ### Fixed
 

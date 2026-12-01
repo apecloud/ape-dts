@@ -121,6 +121,13 @@ impl RdbRouter {
         self.reverse.route_struct(struct_data)
     }
 
+    pub(crate) fn redis_db_mappings(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.forward
+            .schema_map
+            .iter()
+            .map(|(source, target)| (source.as_str(), target.as_str()))
+    }
+
     pub fn route_redis_db_id(&self, db_id: i64) -> anyhow::Result<i64> {
         self.forward.route_redis_db_id(db_id)
     }
