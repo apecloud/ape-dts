@@ -336,6 +336,21 @@ impl CheckTestRunner {
     }
 
     pub async fn run_check_test(&self) -> anyhow::Result<()> {
+        self.run_and_validate_check().await?;
+        self.base.execute_clean_sqls().await
+    }
+
+    pub async fn run_revise_sql_test(&self) -> anyhow::Result<()> {
+        self.run_and_validate_check().await?;
+        let repairs = BaseTestRunner::load_file(&format!("{}/sql.log", self.dst_check_log_dir));
+        self.base.execute_dst_sqls(&repairs).await?;
+        let (src, dst) = self.base.get_compare_db_tbs()?;
+        anyhow::ensure!(!src.is_empty(), "no repair tables to compare");
+        assert!(self.base.compare_data_for_tbs(&src, &dst).await?);
+        self.base.execute_clean_sqls().await
+    }
+
+    async fn run_and_validate_check(&self) -> anyhow::Result<()> {
         // clear existed check logs
         CheckUtil::clear_check_log(&self.dst_check_log_dir);
 
@@ -364,8 +379,6 @@ impl CheckTestRunner {
                 parse_size_limit(&check_log_file_size)?,
             )?;
         }
-
-        self.base.execute_clean_sqls().await?;
 
         Ok(())
     }

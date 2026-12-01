@@ -1,2 +1,4 @@
 INSERT INTO [ape_dts].[dbo].[check_revise] ([id], [val]) VALUES (3, NULL);
 UPDATE [ape_dts].[dbo].[check_revise] SET [val] = 20 WHERE [id] = 2 AND [val] = 99;
+UPDATE [ape_dts].[dbo].[check_revise_identity] SET [val] = 100 WHERE [id] = 10 AND [val] = 101;
+SET IDENTITY_INSERT [ape_dts].[dbo].[check_revise_identity] ON; BEGIN TRY INSERT INTO [ape_dts].[dbo].[check_revise_identity] ([id], [val]) VALUES (47, 470); END TRY BEGIN CATCH SET IDENTITY_INSERT [ape_dts].[dbo].[check_revise_identity] OFF; THROW; END CATCH; SET IDENTITY_INSERT [ape_dts].[dbo].[check_revise_identity] OFF;

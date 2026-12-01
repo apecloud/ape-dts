@@ -2,7 +2,7 @@
 mod test {
     use serial_test::serial;
 
-    use crate::test_runner::test_base::TestBase;
+    use crate::test_runner::{check_test_runner::CheckTestRunner, test_base::TestBase};
 
     #[tokio::test]
     #[serial]
@@ -78,7 +78,9 @@ mod test {
 
     #[tokio::test]
     #[serial]
-    async fn check_output_revise_sql_test() {
-        TestBase::run_check_test("mssql_to_mssql/check/output_revise_sql_test").await;
+    async fn check_output_revise_sql_test() -> anyhow::Result<()> {
+        let runner = CheckTestRunner::new("mssql_to_mssql/check/output_revise_sql_test").await?;
+        runner.run_revise_sql_test().await?;
+        runner.close().await
     }
 }
