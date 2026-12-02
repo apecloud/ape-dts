@@ -109,6 +109,7 @@ mod test {
                 batch_size: *batch_size,
                 parallel_type: parallel_type.clone(),
                 recovery: None,
+                sample_rate: None,
             },
             extract_state: ExtractState {
                 monitor: ExtractorMonitor::new(TaskMonitorHandle::default(), String::new()).await,

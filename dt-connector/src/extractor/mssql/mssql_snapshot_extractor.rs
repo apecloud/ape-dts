@@ -32,6 +32,7 @@ use crate::{
     extractor::{
         base_extractor::{BaseExtractor, ExtractState},
         base_splitter::SnapshotChunk,
+        estimated_sample_limit,
         mssql::mssql_snapshot_splitter::MssqlSnapshotSplitter,
         rdb_snapshot_extract_statement::{OrderKeyPredicateType, RdbSnapshotExtractStatement},
         rdb_snapshot_query::RdbSnapshotQuery,
@@ -60,6 +61,7 @@ pub struct MssqlSnapshotShared {
     pub batch_size: usize,
     pub parallel_type: RdbParallelType,
     pub recovery: Option<Arc<dyn Recovery + Send + Sync>>,
+    pub sample_rate: Option<u8>,
 }
 
 enum MssqlSnapshotWork {
@@ -142,6 +144,7 @@ struct MssqlTableCtx {
     shared: MssqlSnapshotShared,
     table_id: SnapshotTableId,
     user_defined_partition_col: String,
+    sample_limit: Option<usize>,
 }
 
 #[async_trait]
@@ -274,7 +277,7 @@ impl MssqlSnapshotExtractor {
                 order_cols,
             } => {
                 let count = ctx
-                    .extract_nulls(&mut extract_state, tb_meta.as_ref(), &order_cols)
+                    .extract_nulls(&mut extract_state, tb_meta.as_ref(), &order_cols, None)
                     .await?;
                 extract_state.monitor.try_flush(true).await;
                 Ok(MssqlSnapshotWorkResult::NullChunk { table_id, count })
@@ -569,10 +572,31 @@ impl MssqlSnapshotDispatchState {
             return Ok(None);
         }
 
+        let sample_limit = if self
+            .shared
+            .sample_rate
+            .is_some_and(|rate| (1..100).contains(&rate))
+        {
+            let condition = self.shared.filter.where_condition(rid!(
+                table_id.db,
+                table_id.schema,
+                table_id.tb
+            ))?;
+            let count = MssqlSnapshotSplitter::estimate_row_count(
+                &self.shared.connection_pool,
+                &tb_meta.basic,
+                condition,
+            )
+            .await?;
+            estimated_sample_limit(self.shared.sample_rate, count)
+        } else {
+            None
+        };
         let table_ctx = MssqlTableCtx {
             shared: self.shared.clone(),
             table_id: table_id.clone(),
             user_defined_partition_col,
+            sample_limit,
         };
         table_ctx.validate_order_cols(&tb_meta)?;
         let (extract_state, monitor_guard) = SnapshotDispatcher::fork_table_extract_state(
@@ -715,9 +739,10 @@ impl MssqlSnapshotDispatchState {
 
 impl MssqlTableCtx {
     fn uses_splitter(&self, tb_meta: &MssqlTbMeta) -> bool {
-        matches!(self.shared.parallel_type, RdbParallelType::Chunk)
-            || !self.user_defined_partition_col.is_empty()
-            || tb_meta.basic.order_cols.is_empty()
+        self.sample_limit.is_none()
+            && (matches!(self.shared.parallel_type, RdbParallelType::Chunk)
+                || !self.user_defined_partition_col.is_empty()
+                || tb_meta.basic.order_cols.is_empty())
     }
 
     fn partition_col(&self, tb_meta: &MssqlTbMeta) -> String {
@@ -883,6 +908,7 @@ impl MssqlTableCtx {
         extract_state: &mut ExtractState,
         tb_meta: &MssqlTbMeta,
         order_cols: &[String],
+        limit: Option<usize>,
     ) -> anyhow::Result<u64> {
         let excluded_columns = Some(self.shared.filter.excluded_children(
             rid!(self.table_id.db, self.table_id.schema, self.table_id.tb),
@@ -909,6 +935,7 @@ impl MssqlTableCtx {
             .with_order_col_attrs(&order_col_attrs)
             .with_where_condition(&where_condition)
             .with_predicate_type(OrderKeyPredicateType::IsNull)
+            .with_limit(limit.unwrap_or_default())
             .build()?;
         let mut connection = self.shared.connection_pool.get().await?;
         let mut rows = sql
@@ -1044,6 +1071,7 @@ impl MssqlTableCtx {
         let sql = RdbSnapshotExtractStatement::from(tb_meta)
             .with_excluded_columns(excluded_columns.as_ref().unwrap_or(&empty_excluded_columns))
             .with_where_condition(&where_condition)
+            .with_limit(self.sample_limit.unwrap_or_default())
             .build()?;
         let mut connection = self.shared.connection_pool.get().await?;
         let mut rows = sql
@@ -1095,13 +1123,14 @@ impl MssqlTableCtx {
             ))?
             .map(str::to_owned)
             .unwrap_or_default();
+        let page_limit = self.sample_limit.unwrap_or(self.shared.batch_size);
         let sql_from_beginning = RdbSnapshotExtractStatement::from(tb_meta)
             .with_excluded_columns(excluded_columns.as_ref().unwrap_or(&HashSet::new()))
             .with_order_cols(&tb_meta.basic.order_cols)
             .with_order_col_attrs(&tb_meta.basic.order_col_attrs)
             .with_where_condition(&where_condition)
             .with_predicate_type(OrderKeyPredicateType::None)
-            .with_limit(self.shared.batch_size)
+            .with_limit(page_limit)
             .build()?;
         let sql_from_value = RdbSnapshotExtractStatement::from(tb_meta)
             .with_excluded_columns(excluded_columns.as_ref().unwrap_or(&HashSet::new()))
@@ -1109,7 +1138,7 @@ impl MssqlTableCtx {
             .with_order_col_attrs(&tb_meta.basic.order_col_attrs)
             .with_where_condition(&where_condition)
             .with_predicate_type(OrderKeyPredicateType::After)
-            .with_limit(self.shared.batch_size)
+            .with_limit(page_limit)
             .build()?;
         let mut extracted_count = 0u64;
         let mut chunk_ids = SnapshotChunkIdGenerator::new(self.shared.batch_size);
@@ -1154,19 +1183,28 @@ impl MssqlTableCtx {
                     .push_row(extract_state, row_data, position)
                     .await?;
             }
-            if slice_count < self.shared.batch_size {
+            if self.sample_limit.is_some() || slice_count < page_limit {
                 break;
             }
         }
 
-        if tb_meta
-            .basic
-            .order_cols
-            .iter()
-            .any(|col| tb_meta.basic.is_col_nullable(col))
+        let remaining_limit = self
+            .sample_limit
+            .map(|limit| limit.saturating_sub(extracted_count as usize));
+        if remaining_limit != Some(0)
+            && tb_meta
+                .basic
+                .order_cols
+                .iter()
+                .any(|col| tb_meta.basic.is_col_nullable(col))
         {
             extracted_count += self
-                .extract_nulls(extract_state, tb_meta, &tb_meta.basic.order_cols)
+                .extract_nulls(
+                    extract_state,
+                    tb_meta,
+                    &tb_meta.basic.order_cols,
+                    remaining_limit,
+                )
                 .await?;
         }
         Ok(extracted_count)

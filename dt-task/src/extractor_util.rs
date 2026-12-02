@@ -97,6 +97,7 @@ impl ExtractorUtil {
                 extractor_config,
                 ExtractorConfig::MysqlSnapshot { .. }
                     | ExtractorConfig::PgSnapshot { .. }
+                    | ExtractorConfig::MssqlSnapshot { .. }
                     | ExtractorConfig::MongoSnapshot { .. }
             )
         {
@@ -336,6 +337,7 @@ impl ExtractorUtil {
                         batch_size,
                         parallel_type,
                         recovery,
+                        sample_rate: Self::sample_rate(config, extractor_config),
                     },
                     parallel_size,
                     tbs,

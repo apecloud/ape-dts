@@ -52,7 +52,7 @@ use dt_connector::{
     checker::check_log::{to_json_line, CheckSummaryLog},
     checker::{
         Checker, CheckerHandle, CheckerStateStore, DataCheckerHandle, DirectCheckerHandle,
-        MongoChecker, MysqlChecker, PgChecker, StructCheckerHandle,
+        MongoChecker, MssqlChecker, MysqlChecker, PgChecker, StructCheckerHandle,
     },
     data_marker::DataMarker,
     extractor::resumer::{recorder::Recorder, recovery::Recovery},
@@ -1099,6 +1099,29 @@ impl TaskRunner {
                         "MysqlChecker",
                     ))))
                 }
+            }
+            DbType::Mssql => {
+                let pool = MssqlConnectionPool::from_config(
+                    &checker_url,
+                    &checker_auth,
+                    checker_target.app_name.as_deref(),
+                    max_connections,
+                    checker_target.connection_timeout_secs,
+                )
+                .await?;
+                let checker = MssqlChecker::new(pool).await?;
+                let ctx = build_check_context(
+                    ExtractorUtil::get_extractor_meta_manager(&self.config).await?,
+                    self.config.build_router()?,
+                    None,
+                    cfg.output.revise_match_full_row,
+                );
+                Ok(Some(CheckerHandle::Direct(DirectCheckerHandle::data(
+                    checker,
+                    checker_task_id,
+                    ctx,
+                    "MssqlChecker",
+                ))))
             }
             DbType::Pg => {
                 let router = self.config.build_router()?;

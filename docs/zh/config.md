@@ -79,7 +79,7 @@ URL、ADO.NET、JDBC 中的加密和证书信任选项。
 | MySQL      | `disable`、`require`                             | 支持   | 支持     | 支持                        | 支持       |
 | MySQL      | `verify_ca`、`verify_full`                       | 支持   | 支持     | 不支持（binlog 驱动限制）   | 支持       |
 | PostgreSQL | `disable`、`require`、`verify_ca`、`verify_full` | 支持   | 支持     | 支持                        | 支持       |
-| MSSQL      | `disable`、`require`、`verify_ca`、`verify_full` | 支持   | 支持     | 不支持                      | 仅结构校验 |
+| MSSQL      | `disable`、`require`、`verify_ca`、`verify_full` | 支持   | 支持     | 不支持                      | 全量、结构校验 |
 | Redis      | `disable`、`require`、`verify_ca`、`verify_full` | 不支持 | 支持     | 支持（含 snapshot-and-CDC） | 不支持     |
 | MongoDB    | `disable`、`require`、`verify_ca`、`verify_full` | 支持   | 支持     | 支持                        | 支持       |
 
@@ -202,11 +202,12 @@ snapshot-and-CDC，包括集群只加密场景；MongoDB TLS 测试覆盖 `requi
 
 - checker 仅支持 `[pipeline].pipeline_type=basic`。
 - `sample_percent` 有效范围为 `1..=100`，只适用于 snapshot check 和 inline CDC check。
-  Standalone snapshot 在抽取阶段采样；Redis 会完整读取 RDB，在比较时按 DB/key hash 确定性采样。
-  inline snapshot/CDC 会完整写入，再在 fetch 目标数据前按 key hash 确定性采样。
-- Standalone snapshot check 支持 MySQL、PostgreSQL、MongoDB、Redis；standalone struct check
-  支持 MySQL、PostgreSQL、MongoDB。
-- Inline snapshot check 支持 MySQL、PostgreSQL、MongoDB 写入目标。
+  Standalone snapshot 对 MySQL、PostgreSQL、MSSQL、MongoDB 源端在抽取阶段采样。Redis 完整读取 RDB，在比较时按 DB/key hash 采样。inline snapshot/CDC 会完整写入，再在 fetch 目标数据前按
+  key hash 确定性采样。
+- Standalone snapshot check 支持 MySQL、PostgreSQL、MSSQL、MongoDB、Redis；standalone struct check
+  支持 MySQL、PostgreSQL、MSSQL、MongoDB。
+- Inline snapshot check 支持 MySQL、PostgreSQL、MSSQL、MongoDB 写入目标。
+- MSSQL snapshot 校验开启 `[checker_output].output_revise_sql=true` 后，将修复用的 INSERT 和 UPDATE 写入 `sql.log`。只有计算列或标识列存在差异时，仅记录差异日志。
 - inline CDC reconciliation 不使用 `recheck_count` 和 `recheck_interval_secs`。
 - MySQL/PostgreSQL/MongoDB 行数据校验的 retry buffer 达到行数或内存上限时，不会丢弃结果；
   新发现的不一致会跳过重试并立即输出。Redis 重试保留当前输入批次，不使用这两个配置。

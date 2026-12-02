@@ -2,12 +2,12 @@
 
 数据迁移完成后，需要对源数据和目标数据进行逐行逐列比对。如果数据量过大，可以进行抽样校验。请确保需要校验的表具有主键/唯一键。
 
-支持对 MySQL、PostgreSQL、MongoDB、Redis 进行比对。
+支持对 MySQL、PostgreSQL、MSSQL、MongoDB、Redis 进行比对。
 
 全量校验和 inline CDC check 支持通过 `[checker].sample_percent` 进行抽样。
-Standalone MySQL/PostgreSQL/MongoDB snapshot check 会在抽取阶段、进入后续 checker 前应用
-`sample_percent`。当表/collection 的统计行数可用时，源端查询会加上
-`LIMIT ceil(estimated_rows * sample_percent / 100)`。如果拿不到有效估算值，则读取完整源端
+Standalone MySQL/PostgreSQL/MSSQL/MongoDB snapshot check 会在抽取阶段、进入后续 checker 前应用
+`sample_percent`。当表/collection 的统计行数可用时，源端查询最多读取
+`ceil(estimated_rows * sample_percent / 100)` 行。如果拿不到有效估算值，则读取完整源端
 stream。该抽样是源端 Top-N limit，不是 key hash 抽样，也不是随机抽样。Inline snapshot check
 和 inline CDC check 会先完整写入行/变更，然后在 checker 目标端 fetch 前进行确定性的 key hash
 抽样；相同 key 的行/变更会保持一致的抽样结果。
@@ -21,8 +21,8 @@ stream。该抽样是源端 Top-N limit，不是 key hash 抽样，也不是随�
 - 使用 `extract_type=snapshot`。
 - 在 `[sinker]` 中配置目标并设置 `[sinker].sink_type=check`。
 - 连接、认证、TLS 及数据库专属目标参数均使用普通 `[sinker]` 字段。
-- Standalone snapshot checker target 支持 MySQL、PostgreSQL、MongoDB 和 Redis。
-- 支持差异重试和 `sample_percent`；不支持 `output_full_row`、`output_revise_sql`，开启时会拒绝配置。
+- Standalone snapshot checker target 支持 MySQL、PostgreSQL、MSSQL、MongoDB 和 Redis。
+- Redis 校验支持差异重试和 `sample_percent`；不支持 `output_full_row`、`output_revise_sql`，开启时会拒绝配置。
   源端 module entry 会记录告警并跳过，计入 `summary.log.skip_count`，不影响其他支持类型继续校验。
 - MySQL/PostgreSQL checker target 使用 `parallel_type=rdb_merge`；MongoDB checker target
   使用 `parallel_type=mongo` ; Redis checker target 使用 `parallel_type=redis`。
@@ -48,7 +48,7 @@ stream。该抽样是源端 Top-N limit，不是 key hash 抽样，也不是随�
 - 使用 `extract_type=snapshot` 且 `[sinker] sink_type=write`。
 - checker 会在写入后执行，并直接复用 `[sinker]` 已解析的目标端配置。
 - `[checker]` 不接受 `db_type`、`url`、`username`、`password`。
-- 当前仅支持 `[sinker].db_type` 为 `mysql`、`pg`、`mongo`。
+- 当前仅支持 `[sinker].db_type` 为 `mysql`、`pg`、`mssql`、`mongo`。
 - 并发策略沿用 snapshot 链路（通常为 `parallel_type=snapshot`）。
 
 ```text
@@ -121,9 +121,10 @@ stream。该抽样是源端 Top-N limit，不是 key hash 抽样，也不是随�
 ### 抽样校验
 
 全量校验和 inline CDC check 可在 `[checker]` 中添加 `sample_percent`。对于 standalone
-MySQL/PostgreSQL/MongoDB snapshot check，抽样发生在抽取阶段。存在行数估算时，extractor
+MySQL/PostgreSQL/MSSQL/MongoDB snapshot check，抽样发生在抽取阶段。存在行数估算时，extractor
 会把源端读取限制到大约 `row_count * sample_percent / 100`；`row_count` 基于表估算，表配置了
-`where_conditions` 时基于该过滤条件估算。如果估算缺失或为 0，则读取完整源端 stream。对于
+`where_conditions` 时基于该过滤条件估算。MSSQL 默认使用分区统计行数；配置过滤条件时，先用
+`COUNT_BIG(*)` 统计匹配行数，再用 `TOP` 读取样本。如果估算缺失或为 0，则读取完整源端 stream。对于
 inline snapshot check 和 inline CDC check，`sample_percent=25` 仍会完整写入所有行/变更，然后在目标端 fetch/compare 前只检查 key
 hash 落入抽样百分比的行/变更。
 
@@ -214,7 +215,7 @@ payload 与 `sql.log` 中的纯 SQL 语句一致。
 output_full_row=true
 ```
 
-开启后，所有 `diff.log` 条目都会追加 `src_row` 与 `dst_row`，所有 `miss.log` 条目都会追加 `src_row`（当前支持 MySQL、PostgreSQL、MongoDB）。示例：
+开启后，所有 `diff.log` 条目都会追加 `src_row` 与 `dst_row`，所有 `miss.log` 条目都会追加 `src_row`（当前支持 MySQL、PostgreSQL、MSSQL、MongoDB）。示例：
 
 ```json
 {

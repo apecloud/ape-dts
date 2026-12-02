@@ -2,12 +2,12 @@
 
 After data migration, you may want to compare the source and target data row by row and column by column. If the data volume is too large, you can perform a sampled check. Please ensure that the tables to be checked have primary keys/unique keys.
 
-Supports comparison for MySQL, PostgreSQL, MongoDB and Redis.
+Supports comparison for MySQL, PostgreSQL, MSSQL, MongoDB, and Redis.
 
 Snapshot and inline CDC checks support sampling via `[checker].sample_percent`.
-For standalone MySQL/PostgreSQL/MongoDB snapshot check, `sample_percent` is applied during extraction
+For standalone MySQL/PostgreSQL/MSSQL/MongoDB snapshot check, `sample_percent` is applied during extraction
 before rows enter later checker work. When table/collection row estimates are available, the source
-query is capped with `LIMIT ceil(estimated_rows * sample_percent / 100)`. If no useful estimate is
+query is capped at `ceil(estimated_rows * sample_percent / 100)` rows. If no useful estimate is
 available, extraction reads the full source stream. This sampling is source-side Top-N limiting, not
 key-hash based or random. Inline snapshot check and inline CDC check write all rows/changes first,
 then apply deterministic checker-side key-hash sampling before target fetch. Rows/changes with the
@@ -22,8 +22,8 @@ Data check is documented in three flows:
 - Use `extract_type=snapshot`.
 - Configure the target in `[sinker]` and set `[sinker].sink_type=check`.
 - Connection, authentication, TLS, and database-specific target options use the normal `[sinker]` fields.
-- Standalone snapshot checker targets support MySQL, PostgreSQL, MongoDB, and Redis.
-- Retries and `sample_percent` are supported; `output_full_row` and `output_revise_sql` are rejected.
+- Standalone snapshot checker targets support MySQL, PostgreSQL, MSSQL, MongoDB, and Redis.
+- Redis checks support retries and `sample_percent`. They reject `output_full_row` and `output_revise_sql`.
   Source module entries are skipped with a warning and counted in `summary.log.skip_count`; other supported types continue to be checked.
 - Use `parallel_type=rdb_merge` for MySQL/PostgreSQL checker targets, `parallel_type=mongo`
   for MongoDB checker targets and `parallel_type=redis` for Redis checker targets.
@@ -49,7 +49,7 @@ source rows
 - Use `extract_type=snapshot` and `[sinker] sink_type=write`.
 - The checker runs after sink and reuses the parsed `[sinker]` target directly.
 - `[checker]` must not set `db_type`, `url`, `username`, or `password`.
-- Currently supported only when `[sinker].db_type` is `mysql`, `pg`, or `mongo`.
+- Currently supported only when `[sinker].db_type` is `mysql`, `pg`, `mssql`, or `mongo`.
 - Keep the snapshot parallelizer (typically `parallel_type=snapshot`).
 
 ```text
@@ -121,9 +121,10 @@ templates now separate standalone snapshot check, inline snapshot check, and inl
 ### Sampling Check
 
 For snapshot and inline CDC checks, add `sample_percent` to the `[checker]` section. For standalone
-MySQL/PostgreSQL/MongoDB snapshot check, sampling is applied during extraction. With row estimates,
+MySQL/PostgreSQL/MSSQL/MongoDB snapshot check, sampling is applied during extraction. With row estimates,
 the extractor limits source reads to roughly `row_count * sample_percent / 100`; `row_count` is
-estimated from the table, or from the table's configured `where_conditions` when present. If the
+estimated from the table, or from the table's configured `where_conditions` when present. MSSQL uses partition statistics for unfiltered tables and runs a filtered
+`COUNT_BIG(*)` before reading the sample with `TOP` for filtered tables. If the
 estimate is missing or zero, extraction reads the full source stream. For inline
 snapshot check and inline CDC check, `sample_percent=25` still writes all
 rows/changes, then checks rows/changes whose key hash falls into the sampled percentage before target
@@ -220,7 +221,7 @@ configure the target through `[sinker]`:
 output_full_row=true
 ```
 
-After enabling, all `diff.log` entries append `src_row` and `dst_row`, and all `miss.log` entries append `src_row` (currently supported for MySQL, PostgreSQL, and MongoDB). Example:
+After enabling, all `diff.log` entries append `src_row` and `dst_row`, and all `miss.log` entries append `src_row` (currently supported for MySQL, PostgreSQL, MSSQL, and MongoDB). Example:
 
 ```json
 {

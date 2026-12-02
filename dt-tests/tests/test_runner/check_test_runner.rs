@@ -336,6 +336,21 @@ impl CheckTestRunner {
     }
 
     pub async fn run_check_test(&self) -> anyhow::Result<()> {
+        self.run_and_validate_check().await?;
+        self.base.execute_clean_sqls().await
+    }
+
+    pub async fn run_revise_sql_test(&self) -> anyhow::Result<()> {
+        self.run_and_validate_check().await?;
+        let repairs = BaseTestRunner::load_file(&format!("{}/sql.log", self.dst_check_log_dir));
+        self.base.execute_dst_sqls(&repairs).await?;
+        let (src, dst) = self.base.get_compare_db_tbs()?;
+        anyhow::ensure!(!src.is_empty(), "no repair tables to compare");
+        assert!(self.base.compare_data_for_tbs(&src, &dst).await?);
+        self.base.execute_clean_sqls().await
+    }
+
+    async fn run_and_validate_check(&self) -> anyhow::Result<()> {
         // clear existed check logs
         CheckUtil::clear_check_log(&self.dst_check_log_dir);
 
@@ -364,8 +379,6 @@ impl CheckTestRunner {
                 parse_size_limit(&check_log_file_size)?,
             )?;
         }
-
-        self.base.execute_clean_sqls().await?;
 
         Ok(())
     }
@@ -500,24 +513,13 @@ impl CheckTestRunner {
             .unwrap_or(0);
         let delay_secs = std::cmp::max(1, retry_interval_secs / 2);
 
-        let pool_mysql = self.base.dst_conn_pool_mysql.clone();
-        let pool_pg = self.base.dst_conn_pool_pg.clone();
-        let sqls = self.base.base.src_test_sqls.clone();
-        tokio::spawn(async move {
+        let repair_target = async {
             tokio::time::sleep(tokio::time::Duration::from_secs(delay_secs)).await;
-            if let Some(pool) = pool_mysql {
-                for sql in &sqls {
-                    sqlx::query(sql).execute(&pool).await.unwrap();
-                }
-            }
-            if let Some(pool) = pool_pg {
-                for sql in &sqls {
-                    sqlx::query(sql).execute(&pool).await.unwrap();
-                }
-            }
-        });
-
-        self.base.base.start_task().await?;
+            self.base
+                .execute_dst_sqls(&self.base.base.src_test_sqls)
+                .await
+        };
+        tokio::try_join!(self.base.base.start_task(), repair_target)?;
         CheckUtil::validate_check_log(&self.expect_check_log_dir, &self.dst_check_log_dir)?;
         self.base.execute_clean_sqls().await?;
         Ok(())

@@ -22,7 +22,10 @@ use dt_common::{
     utils::limit_queue::LimitedQueue,
 };
 
-use crate::{sinker::base_sinker::BaseSinker, Sinker};
+use crate::{
+    sinker::{base_sinker::BaseSinker, checkable_sinker::CheckableSink},
+    Sinker,
+};
 
 #[derive(Clone)]
 pub struct MssqlSinker {
@@ -55,19 +58,16 @@ impl MssqlSinker {
 
     async fn batch_insert(
         &mut self,
-        data: &[RowData],
-        start_index: usize,
-        batch_size: usize,
+        rows: &[RowData],
+        use_bulk_insert: bool,
         tb_meta: &MssqlTbMeta,
         session: &mut MssqlTableSinkSession<'_, '_>,
     ) -> anyhow::Result<()> {
-        let rows = &data[start_index..start_index + batch_size];
         let task_id = self
             .base_sinker
             .source_task_id_for_rows(rows, &self.router)?;
         self.base_sinker.ensure_monitor_for(&task_id);
         let data_size = rows.iter().map(|row| row.data_size).sum::<usize>();
-        let use_bulk_insert = session.can_bulk_insert(rows);
 
         let start_time = Instant::now();
         let mut rts = LimitedQueue::new(1);
@@ -101,7 +101,7 @@ impl MssqlSinker {
         }
 
         self.base_sinker
-            .update_batch_monitor_for(&task_id, batch_size as u64, data_size as u64)
+            .update_batch_monitor_for(&task_id, rows.len() as u64, data_size as u64)
             .await?;
         if !rts.is_empty() {
             self.base_sinker
@@ -133,7 +133,10 @@ impl MssqlSinker {
         let mut rts = LimitedQueue::new(cmp::min(100, rows.len()));
         let sink_result: anyhow::Result<()> = async {
             for row in rows {
-                let query_info = query_builder.get_insert_query(row, self.replace)?;
+                if row.row_type != RowType::Insert {
+                    bail!("MSSQL snapshot sink only supports INSERT rows");
+                }
+                let query_info = query_builder.get_query_info(row, self.replace)?;
                 let query = query_builder.create_query(&query_info)?;
                 let start_time = Instant::now();
                 query
@@ -188,8 +191,12 @@ impl MssqlSinker {
 }
 
 #[async_trait]
-impl Sinker for MssqlSinker {
-    async fn sink_dml(&mut self, data: Vec<RowData>, _batch: bool) -> anyhow::Result<()> {
+impl CheckableSink for MssqlSinker {
+    async fn sink_dml_borrowed(
+        &mut self,
+        data: &mut [RowData],
+        _batch: bool,
+    ) -> anyhow::Result<()> {
         let Some(first) = data.first() else {
             return Ok(());
         };
@@ -214,21 +221,21 @@ impl Sinker for MssqlSinker {
         let connection_pool = self.connection_pool.clone();
         let mut session = connection_pool.get_table_sink_session(&tb_meta).await?;
         let sink_result: anyhow::Result<()> = async {
-            let mut start = 0;
-            while start < data.len() {
-                let first = &data[start];
+            let builder = MssqlTableSqlBuilder::new(&tb_meta, None);
+            let mut remaining = &data[..];
+            while let Some(first) = remaining.first() {
                 if first.require_after()?.is_empty() {
                     bail!("MSSQL snapshot insert row has no columns");
                 }
-                // TODO: When using parameter binding, split MSSQL batches by both server limits:
-                // - 2,100 procedure parameters; Tiberius's sp_executesql RPC also consumes two.
-                //   https://learn.microsoft.com/en-us/sql/relational-databases/stored-procedures/specify-parameters
-                // - 1,000 rows in an INSERT ... VALUES table value constructor.
-                //   https://learn.microsoft.com/en-us/sql/t-sql/queries/table-value-constructor-transact-sql
-                let batch_size = cmp::min(self.batch_size, data.len() - start);
-                self.batch_insert(&data, start, batch_size, &tb_meta, &mut session)
+                let mut batch_size = self.batch_size.min(remaining.len());
+                let use_bulk_insert = session.can_bulk_insert(&remaining[..batch_size]);
+                if !use_bulk_insert && batch_size > 1 {
+                    batch_size = builder.insert_batch_size(first, batch_size)?;
+                }
+                let (rows, tail) = remaining.split_at(batch_size);
+                self.batch_insert(rows, use_bulk_insert, &tb_meta, &mut session)
                     .await?;
-                start += batch_size;
+                remaining = tail;
             }
             Ok(())
         }
@@ -243,6 +250,13 @@ impl Sinker for MssqlSinker {
                 ))),
             },
         }
+    }
+}
+
+#[async_trait]
+impl Sinker for MssqlSinker {
+    async fn sink_dml(&mut self, mut data: Vec<RowData>, batch: bool) -> anyhow::Result<()> {
+        self.sink_dml_borrowed(&mut data, batch).await
     }
 
     async fn sink_ddl(&mut self, _data: Vec<DdlData>, _batch: bool) -> anyhow::Result<()> {
