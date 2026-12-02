@@ -13,6 +13,7 @@ pub mod table_parallelizer;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use base_parallelizer::BaseParallelizer;
 use dt_common::meta::{
     dcl_meta::dcl_data::DclData, ddl_meta::ddl_data::DdlData, dt_data::DtItem, dt_queue::DtQueue,
     row_data::RowData, struct_meta::struct_data::StructData,
@@ -23,6 +24,10 @@ use merge_parallelizer::TbMergedData;
 #[async_trait]
 pub trait Parallelizer {
     fn get_name(&self) -> String;
+
+    fn base_parallelizer(&self) -> Option<&BaseParallelizer> {
+        None
+    }
 
     async fn drain(&mut self, _buffer: &DtQueue) -> anyhow::Result<Vec<DtItem>> {
         Ok(Vec::new())

@@ -31,6 +31,7 @@ impl Parallelizer for PartitionParallelizer {
     async fn drain(&mut self, buffer: &DtQueue) -> anyhow::Result<Vec<DtItem>> {
         let mut data = Vec::new();
         let mut record_size_counter = Counter::new(0, 0);
+        // TODO: Support early rate-limited flushes while preserving partition boundaries.
         while let Some(item) = self
             .base_parallelizer
             .pop(buffer, &mut record_size_counter)
