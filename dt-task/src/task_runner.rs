@@ -16,7 +16,7 @@ use dt_common::router::DtRouter;
 use dt_common::{
     config::{
         checker_config::CheckerConfig,
-        config_enums::{DbType, ExtractType, SinkType, TaskKind, TaskType},
+        config_enums::{DbType, ExtractType, ParallelType, SinkType, TaskKind, TaskType},
         config_token_parser::{ConfigTokenParser, TokenEscapePair},
         extractor_config::ExtractorConfig,
         limiter_config::CapacityLimiterConfig,
@@ -408,8 +408,14 @@ impl TaskRunner {
             Some(&self.config.extractor_basic.rate_limiter),
             Some(&enqueue_capacity_limiter),
         );
-        let dequeue_limiter =
-            BufferLimiter::from_config(Some(&self.config.sinker_basic.rate_limiter), None);
+        let dequeue_limiter = if matches!(
+            self.config.parallelizer.parallel_type(),
+            ParallelType::RdbPartition
+        ) {
+            BufferLimiter::from_config(Some(&self.config.sinker_basic.rate_limiter), None)
+        } else {
+            None
+        };
         let max_bytes = self.config.pipeline.capacity_limiter.buffer_memory_mb * 1024 * 1024;
         let buffer = Arc::new(DtQueue::new(
             self.config.pipeline.capacity_limiter.buffer_size,

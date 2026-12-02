@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use dt_common::{
     config::{config_enums::ParallelType, task_config::TaskConfig},
@@ -26,10 +26,9 @@ impl ParallelizerUtil {
     ) -> anyhow::Result<Box<dyn Parallelizer + Send + Sync>> {
         let parallel_size = config.parallelizer.parallel_size();
         let parallel_type = config.parallelizer.parallel_type();
-        let base_parallelizer = BaseParallelizer {
-            popped_data: VecDeque::new(),
-            monitor,
-        };
+        let sink_rate = (!matches!(parallel_type, ParallelType::RdbPartition))
+            .then_some(&config.sinker_basic.rate_limiter);
+        let base_parallelizer = BaseParallelizer::new(monitor, sink_rate);
 
         let parallelizer: Box<dyn Parallelizer + Send + Sync> = match parallel_type {
             ParallelType::Snapshot => Box::new(SnapshotParallelizer {
