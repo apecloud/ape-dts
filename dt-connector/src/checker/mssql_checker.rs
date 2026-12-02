@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use dt_common::meta::{
     mssql::{
         mssql_connection_pool::MssqlConnectionPool, mssql_meta_manager::MssqlMetaManager,
-        mssql_query_builder::MssqlTableSqlBuilder, mssql_tb_meta::MssqlTbMeta,
+        mssql_query_builder::MssqlTableSqlBuilder,
     },
     row_data::RowData,
 };
@@ -22,21 +22,6 @@ impl MssqlChecker {
     pub async fn new(pool: MssqlConnectionPool) -> Result<Self> {
         let meta_manager = MssqlMetaManager::new(pool.clone()).await?;
         Ok(Self { pool, meta_manager })
-    }
-
-    fn lookup_batch_size(meta: &MssqlTbMeta) -> Result<usize> {
-        // Tiberius reserves two of the 2100 RPC parameters for sp_executesql.
-        const MAX_LOOKUP_PARAMETERS: usize = 2100 - 2;
-        let mut parameters_per_row = 0;
-        for col in &meta.basic.id_cols {
-            parameters_per_row += meta.get_col_type(col)?.bind_parameter_count();
-        }
-        ensure!(
-            (1..=MAX_LOOKUP_PARAMETERS).contains(&parameters_per_row),
-            "MSSQL lookup for {}.{}.{} requires {parameters_per_row} parameters per row, expected 1..={MAX_LOOKUP_PARAMETERS}",
-            meta.basic.db, meta.basic.schema, meta.basic.tb
-        );
-        Ok(CHECKER_MAX_QUERY_BATCH.min(MAX_LOOKUP_PARAMETERS / parameters_per_row))
     }
 }
 
@@ -81,8 +66,8 @@ impl Checker for MssqlChecker {
         let CheckerTbMeta::Mssql(meta) = table_meta.as_ref() else {
             anyhow::bail!("MSSQL checker requires MSSQL table metadata");
         };
-        let batch_size = Self::lookup_batch_size(meta)?;
         let builder = MssqlTableSqlBuilder::new(meta, None);
+        let batch_size = builder.lookup_batch_size(CHECKER_MAX_QUERY_BATCH)?;
         let mut connection = self.pool.get().await?;
         let mut result = Vec::with_capacity(rows.len());
         for chunk in rows.chunks(batch_size) {
@@ -107,7 +92,7 @@ impl Checker for MssqlChecker {
 
 #[cfg(test)]
 mod tests {
-    use dt_common::meta::mssql::mssql_col_type::MssqlColType;
+    use dt_common::meta::mssql::{mssql_col_type::MssqlColType, mssql_tb_meta::MssqlTbMeta};
 
     use super::*;
 
@@ -128,7 +113,11 @@ mod tests {
                 meta.basic.id_cols.push(col.clone());
                 meta.col_type_map.insert(col, ty);
             }
-            assert_eq!(MssqlChecker::lookup_batch_size(&meta).ok(), expected);
+            let builder = MssqlTableSqlBuilder::new(&meta, None);
+            assert_eq!(
+                builder.lookup_batch_size(CHECKER_MAX_QUERY_BATCH).ok(),
+                expected
+            );
         }
     }
 }

@@ -64,6 +64,37 @@ impl<'a> MssqlTableSqlBuilder<'a> {
         Ok(query)
     }
 
+    pub fn lookup_batch_size(&self, max_rows: usize) -> anyhow::Result<usize> {
+        self.parameterized_batch_size(self.tb_meta.basic.id_cols.iter(), max_rows)
+    }
+
+    pub fn insert_batch_size(&self, first: &RowData, max_rows: usize) -> anyhow::Result<usize> {
+        // SQL Server accepts up to 1000 rows in an INSERT ... VALUES statement.
+        self.parameterized_batch_size(
+            self.writable_cols(first.require_after()?),
+            max_rows.min(1000),
+        )
+    }
+
+    fn parameterized_batch_size<'b>(
+        &self,
+        cols: impl Iterator<Item = &'b String>,
+        max_rows: usize,
+    ) -> anyhow::Result<usize> {
+        // Tiberius reserves two of the 2100 RPC parameters for sp_executesql.
+        const MAX_PARAMETERS: usize = 2100 - 2;
+        let mut parameters_per_row = 0;
+        for col in cols {
+            parameters_per_row += self.tb_meta.get_col_type(col)?.bind_parameter_count();
+        }
+        ensure!(
+            (1..=MAX_PARAMETERS).contains(&parameters_per_row),
+            "MSSQL batch for {}.{}.{} requires {parameters_per_row} parameters per row, expected 1..={MAX_PARAMETERS}",
+            self.tb_meta.basic.db, self.tb_meta.basic.schema, self.tb_meta.basic.tb
+        );
+        Ok(max_rows.min(MAX_PARAMETERS / parameters_per_row))
+    }
+
     pub fn get_lookup_query<'r>(
         &self,
         rows: &[&'r RowData],
@@ -633,6 +664,24 @@ mod tests {
                 ("name".to_string(), ColValue::String("n1".to_string())),
             ])),
         )
+    }
+
+    #[test]
+    fn insert_batch_size_counts_only_bound_columns_and_caps_values_rows() {
+        let mut meta = build_tb_meta();
+        meta.col_type_map
+            .insert("code".into(), MssqlColType::Geometry);
+        let mut row = build_insert_row();
+        let builder = MssqlTableSqlBuilder::new(&meta, None);
+        assert_eq!(builder.insert_batch_size(&row, 2000).unwrap(), 524);
+        assert_eq!(builder.insert_batch_size(&row, 100).unwrap(), 100);
+
+        row.after.as_mut().unwrap().remove("name");
+        assert_eq!(builder.insert_batch_size(&row, 2000).unwrap(), 699);
+
+        meta.computed_cols.insert("code".into());
+        let builder = MssqlTableSqlBuilder::new(&meta, None);
+        assert_eq!(builder.insert_batch_size(&row, 2000).unwrap(), 1000);
     }
 
     #[test]
