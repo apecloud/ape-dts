@@ -94,7 +94,11 @@ impl Pipeline for BasePipeline {
             let shutting_down = self.shut_down.load(Ordering::Acquire);
             let buffer_empty = self.buffer.is_empty();
             let pending_finish_empty = self.pending_snapshot_finished.is_empty();
-            let has_pending_work = !buffer_empty || !pending_finish_empty;
+            let has_pending_data = self
+                .parallelizer
+                .base_parallelizer()
+                .is_some_and(|base| base.has_pending_data());
+            let has_pending_work = !buffer_empty || !pending_finish_empty || has_pending_data;
 
             if shutting_down && !has_pending_work {
                 break;
@@ -133,6 +137,7 @@ impl Pipeline for BasePipeline {
             // some sinkers need to accumulate data to a big batch and sink
             let data = if last_sink_time.elapsed().as_secs() < self.batch_sink_interval_secs
                 && !self.buffer.is_full()
+                && !(has_pending_data && (buffer_empty || shutting_down))
             {
                 Vec::new()
             } else {
@@ -616,20 +621,33 @@ impl BasePipeline {
             )
         };
         let last_received_position = &received_position;
-        if !matches!(last_received_position, Position::None) {
-            // extracting chunks will sink None position.
-            log_position!("current_position | {}", last_received_position.to_string());
-        }
         let mut commit_positions: Vec<(&String, &Position)> = last_commit_positions
             .iter()
             .filter(|(_, position)| !matches!(position, Position::None))
             .collect();
         commit_positions.sort_by(|left, right| left.0.cmp(right.0));
+
+        // MySQL log recovery can fall back to current_position before the first commit.
+        let waiting_for_commit = commit_positions.is_empty()
+            && matches!(last_received_position, Position::MysqlCdc { .. })
+            && self
+                .parallelizer
+                .base_parallelizer()
+                .is_some_and(|base| base.has_sink_rate_limit());
+        let record_received =
+            !waiting_for_commit && !matches!(last_received_position, Position::None);
+        if record_received {
+            log_position!("current_position | {}", last_received_position.to_string());
+        }
         for (_, position) in commit_positions.iter() {
             log_position!("checkpoint_position | {}", position.to_string());
         }
 
-        let checker_position = &committed_position;
+        let checker_position = if waiting_for_commit {
+            &Position::None
+        } else {
+            &committed_position
+        };
 
         if self.propagate_checkpoint_to_sinker && !matches!(checker_position, Position::None) {
             // Lifecycle-aware decorators are attached to the last sinker so their close hook
@@ -646,7 +664,7 @@ impl BasePipeline {
             }
         }
         if let Some(handler) = &self.recorder {
-            if commit_positions.is_empty() && !matches!(last_received_position, Position::None) {
+            if commit_positions.is_empty() && record_received {
                 if let Err(e) = handler.record_position(last_received_position).await {
                     log_error!(
                         "failed to record position: {}, err: {:#}",
@@ -1024,6 +1042,77 @@ mod tests {
             self.positions.lock().await.push(position.clone());
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn shutdown_processes_deferred_cdc_commit_before_recording_checkpoint() {
+        use dt_common::{
+            config::limiter_config::RateLimiterConfig,
+            meta::{row_data::RowData, row_type::RowType},
+        };
+        use dt_connector::sinker::dummy_sinker::DummySinker;
+        use dt_parallelizer::{
+            base_parallelizer::BaseParallelizer, serial_parallelizer::SerialParallelizer,
+        };
+
+        let buffer = Arc::new(DtQueue::new(2, 0, None, None));
+        let committed = mysql_position(1, 200);
+        let row = RowData::new(
+            String::new(),
+            "db".into(),
+            "tb".into(),
+            0,
+            RowType::Insert,
+            None,
+            None,
+        );
+        for (dt_data, position) in [
+            (DtData::Dml { row_data: row }, mysql_position(1, 100)),
+            (DtData::Commit { xid: String::new() }, committed.clone()),
+        ] {
+            buffer
+                .push(DtItem {
+                    dt_data,
+                    position,
+                    data_origin_node: String::new(),
+                })
+                .await
+                .unwrap();
+        }
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        let mut pipeline = raw_test_pipeline(
+            progress.clone(),
+            buffer,
+            RawTestParallelizer {
+                fail_after: None,
+                sinks: 0,
+                started: None,
+            },
+        );
+        let rate = RateLimiterConfig {
+            max_rps: 1,
+            max_mbps: 0,
+        };
+        pipeline.parallelizer = Box::new(SerialParallelizer {
+            base_parallelizer: BaseParallelizer::new(Default::default(), Some(&rate)),
+        });
+        pipeline
+            .sinkers
+            .push(Arc::new(async_mutex::Mutex::new(Box::new(DummySinker {}))));
+        pipeline.batch_sink_interval_secs = 60;
+        let positions = Arc::new(Mutex::new(Vec::new()));
+        pipeline.recorder = Some(Arc::new(RecordingRecorder {
+            positions: positions.clone(),
+            progress,
+        }));
+
+        tokio::time::timeout(std::time::Duration::from_secs(3), pipeline.start())
+            .await
+            .unwrap()
+            .unwrap();
+        let positions = positions.lock().await;
+        assert!(!positions.is_empty());
+        assert!(positions.iter().all(|position| position == &committed));
     }
 
     #[tokio::test]

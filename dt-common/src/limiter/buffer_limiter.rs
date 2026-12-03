@@ -1,6 +1,7 @@
 use crate::{
     config::limiter_config::{CapacityLimiterConfig, RateLimiterConfig},
     limiter::base_limiter::{Limiter, UnitType},
+    limiter::rate_limiter::RateLimiter,
     log_error,
     meta::dt_data::DtItem,
 };
@@ -17,24 +18,8 @@ impl BufferLimiter {
         let mut limiters: Vec<Box<dyn Limiter + Send + Sync>> = Vec::new();
 
         if let Some(rate_cfg) = rate_limiter_config {
-            if rate_cfg.max_rps > 0 {
-                limiters.push(Box::new(crate::limiter::rate_limiter::RateLimiter::new(
-                    rate_cfg.max_rps,
-                    UnitType::Records,
-                )));
-            }
-
-            if rate_cfg.max_mbps > 0 && rate_cfg.max_mbps <= (u32::MAX / (1024 * 1024)) {
-                let bps = rate_cfg.max_mbps * 1024 * 1024;
-                limiters.push(Box::new(crate::limiter::rate_limiter::RateLimiter::new(
-                    bps,
-                    UnitType::Bytes,
-                )));
-            } else if rate_cfg.max_mbps > 0 {
-                log_error!(
-                    "max_mbps={} is too large and will be ignored to prevent overflow",
-                    rate_cfg.max_mbps
-                );
+            for limiter in RateLimiter::from_config(rate_cfg) {
+                limiters.push(Box::new(limiter));
             }
         }
 

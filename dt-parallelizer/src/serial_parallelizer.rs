@@ -20,6 +20,10 @@ impl Parallelizer for SerialParallelizer {
         "SerialParallelizer".to_string()
     }
 
+    fn base_parallelizer(&self) -> Option<&BaseParallelizer> {
+        Some(&self.base_parallelizer)
+    }
+
     async fn drain(&mut self, buffer: &DtQueue) -> anyhow::Result<Vec<DtItem>> {
         self.base_parallelizer.drain(buffer).await
     }
