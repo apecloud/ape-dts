@@ -1057,7 +1057,15 @@ mod tests {
 
         let buffer = Arc::new(DtQueue::new(2, 0, None, None));
         let committed = mysql_position(1, 200);
-        let row = RowData::new("db".into(), "tb".into(), 0, RowType::Insert, None, None);
+        let row = RowData::new(
+            String::new(),
+            "db".into(),
+            "tb".into(),
+            0,
+            RowType::Insert,
+            None,
+            None,
+        );
         for (dt_data, position) in [
             (DtData::Dml { row_data: row }, mysql_position(1, 100)),
             (DtData::Commit { xid: String::new() }, committed.clone()),

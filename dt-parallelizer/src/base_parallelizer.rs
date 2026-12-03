@@ -383,8 +383,15 @@ mod tests {
         let mut parallelizer = BaseParallelizer::new(Default::default(), Some(&rate));
         let queue = DtQueue::new(2, 0, None, None);
         let row = |value, bytes| {
-            let mut row_data =
-                RowData::new("db".into(), "tb".into(), value, RowType::Insert, None, None);
+            let mut row_data = RowData::new(
+                String::new(),
+                "db".into(),
+                "tb".into(),
+                value,
+                RowType::Insert,
+                None,
+                None,
+            );
             row_data.data_size = bytes;
             DtItem {
                 dt_data: DtData::Dml { row_data },
@@ -455,11 +462,8 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
-    use dt_common::{
-        meta::{row_data::RowData, row_type::RowType},
-        monitor::{
-            counter_type::CounterType, monitor::Monitor, sinker_worker_metrics::SinkerWorkerMetrics,
-        },
+    use dt_common::monitor::{
+        counter_type::CounterType, monitor::Monitor, sinker_worker_metrics::SinkerWorkerMetrics,
     };
     use dt_connector::sinker::busy_tracking_sinker::BusyTrackingSinker;
 
