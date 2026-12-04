@@ -140,15 +140,17 @@ const RESUMER_CONNECTION_LIMIT_DEFAULT: usize = 5;
 
 impl TaskConfig {
     pub fn new(task_config_file: &str) -> anyhow::Result<Self> {
-        let loader = IniLoader::new(task_config_file);
+        Self::from_loader(&IniLoader::new(task_config_file))
+    }
 
-        let pipeline = Self::load_pipeline_config(&loader);
-        let runtime = Self::load_runtime_config(&loader)?;
-        let (sinker_basic, sinker) = Self::load_sinker_config(&loader)?;
-        let (extractor_basic, extractor) = Self::load_extractor_config(&loader, &pipeline)?;
-        let filter = Self::load_filter_config(&loader)?;
-        let router = Self::load_router_config(&loader)?;
-        let parallelizer = Self::load_parallelizer_config(&loader, &sinker_basic, &pipeline)?;
+    pub fn from_loader(loader: &IniLoader) -> anyhow::Result<Self> {
+        let pipeline = Self::load_pipeline_config(loader);
+        let runtime = Self::load_runtime_config(loader)?;
+        let (sinker_basic, sinker) = Self::load_sinker_config(loader)?;
+        let (extractor_basic, extractor) = Self::load_extractor_config(loader, &pipeline)?;
+        let filter = Self::load_filter_config(loader)?;
+        let router = Self::load_router_config(loader)?;
+        let parallelizer = Self::load_parallelizer_config(loader, &sinker_basic, &pipeline)?;
         if matches!(sinker_basic.sink_type, SinkType::Check)
             && (sinker_basic.db_type == DbType::Redis || extractor_basic.db_type == DbType::Redis)
             && (sinker_basic.db_type != DbType::Redis
@@ -160,7 +162,7 @@ impl TaskConfig {
             ));
         }
         let checker =
-            Self::load_checker_config(&loader, &extractor_basic.extract_type, &sinker_basic)?;
+            Self::load_checker_config(loader, &extractor_basic.extract_type, &sinker_basic)?;
         if let Some(checker_cfg) = checker.as_ref() {
             if sinker_basic.db_type == DbType::Redis
                 && (checker_cfg.output.output_full_row || checker_cfg.output.output_revise_sql)
@@ -225,10 +227,10 @@ impl TaskConfig {
                 }
             }
         }
-        let resumer = Self::load_resumer_config(&loader, &runtime, &sinker_basic)?;
+        let resumer = Self::load_resumer_config(loader, &runtime, &sinker_basic)?;
         Ok(Self {
             global: Self::load_global_config(
-                &loader,
+                loader,
                 &extractor_basic,
                 &sinker_basic,
                 &filter,
@@ -245,12 +247,12 @@ impl TaskConfig {
             router,
             resumer,
             checker,
-            data_marker: Self::load_data_marker_config(&loader)?,
-            processor: Self::load_processor_config(&loader)?,
-            meta_center: Self::load_meta_center_config(&loader)?,
-            tracing: Self::load_tracing_config(&loader),
+            data_marker: Self::load_data_marker_config(loader)?,
+            processor: Self::load_processor_config(loader)?,
+            meta_center: Self::load_meta_center_config(loader)?,
+            tracing: Self::load_tracing_config(loader),
             #[cfg(feature = "metrics")]
-            metrics: Self::load_metrics_config(&loader)?,
+            metrics: Self::load_metrics_config(loader)?,
         })
     }
 

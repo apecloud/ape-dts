@@ -1843,13 +1843,14 @@ dependencies = [
 
 [[package]]
 name = "dts-cli"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "anyhow",
  "clap",
  "clap_complete",
  "configparser",
  "dt-common",
+ "dt-connector",
  "libc",
  "serde",
  "serde_json",
