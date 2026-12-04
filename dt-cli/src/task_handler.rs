@@ -594,10 +594,32 @@ fn preflight_temp_dir(task_name: &str) -> PathBuf {
     ))
 }
 
+pub(crate) fn count_tasks(root: &Path) -> Result<usize> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(err).with_context(|| format!("failed to read {}", root.display())),
+    };
+    let mut count = 0;
+    for entry in entries {
+        let entry =
+            entry.with_context(|| format!("failed to read an entry in {}", root.display()))?;
+        if entry
+            .file_type()
+            .with_context(|| format!("failed to inspect {}", entry.path().display()))?
+            .is_dir()
+        {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 pub(crate) fn handle_list() -> Result<()> {
+    const MODE_WIDTH: usize = 18;
     let root = task_root()?;
     println!(
-        "{:<24} {:<10} {:<8} {:<10} LOG_DIR",
+        "{:<24} {:<10} {:<8} {:<MODE_WIDTH$} LOG_DIR",
         "TASK", "STATUS", "PID", "MODE"
     );
     if !root.exists() {
@@ -635,7 +657,7 @@ pub(crate) fn handle_list() -> Result<()> {
             let pid = pid.map_or_else(|| "-".to_string(), |pid| pid.to_string());
             let log_dir = run.as_deref().map(|path| path.to_string_lossy());
             println!(
-                "{:<24} {:<10} {:<8} {:<10} {}",
+                "{:<24} {:<10} {:<8} {:<MODE_WIDTH$} {}",
                 task_name,
                 format!("{status:?}"),
                 pid,
@@ -655,7 +677,7 @@ pub(crate) fn handle_list() -> Result<()> {
         let mode = metadata.as_ref().map(|m| m.mode.as_str()).unwrap_or("-");
         let log_dir = metadata.as_ref().map(|m| m.log_dir.as_str()).unwrap_or("-");
         println!(
-            "{:<24} {:<10} {:<8} {:<10} {}",
+            "{:<24} {:<10} {:<8} {:<MODE_WIDTH$} {}",
             task_name, status, pid_text, mode, log_dir
         );
     }
@@ -691,12 +713,33 @@ pub(crate) fn handle_show(args: ShowArgs) -> Result<()> {
     let task_dir = existing_task_dir(&args.task_name)?;
     let metadata = read_metadata(&task_dir)?;
     if metadata.check_mode().is_some() {
-        return show_check_run(&metadata, latest_check_run(&task_dir)?.as_deref());
+        let run = latest_check_run(&task_dir)?;
+        let status = check_status(run.as_deref())?;
+        show_task_details(&metadata, &format!("{status:?}"), run.as_deref());
+        return show_check_result(run.as_deref(), status);
     }
-    let output = serde_json::to_string_pretty(&metadata).context(DtError::InvariantViolated(
-        "Failed to serialize task metadata".to_string(),
-    ))?;
-    println!("{output}");
+
+    let pid = read_pid(&task_dir).filter(|pid| process_exists(*pid));
+    let status = if pid.is_some() { "Running" } else { "Stopped" };
+    show_task_details(&metadata, status, Some(Path::new(&metadata.log_dir)));
+    if let Some(pid) = pid {
+        println!("{:<14} {pid}", "PID");
+    }
+    println!(
+        "{:<14} {} ({})",
+        "Source", metadata.source_url, metadata.source_db
+    );
+    println!(
+        "{:<14} {} ({})",
+        "Target", metadata.target_url, metadata.target_db
+    );
+    println!("{:<14} {}", "Task dir", metadata.task_dir);
+    println!("{:<14} {}", "Log config", metadata.runtime_log4rs_file);
+    println!("{:<14} {}", "Engine", metadata.dt_main);
+    println!("{:<14} {}", "Created (Unix)", metadata.created_at_unix_secs);
+    if let Some(workspace) = &metadata.workspace {
+        println!("{:<14} {}", "Workspace", workspace.display());
+    }
     Ok(())
 }
 
@@ -890,35 +933,43 @@ fn confirm_delete(
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> Result<bool> {
+    confirm(
+        task_name,
+        &format!("type task name '{task_name}' to confirm deletion: "),
+        input,
+        output,
+    )
+}
+
+pub(crate) fn confirm(
+    expected: &str,
+    prompt: &str,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<bool> {
     loop {
-        write!(
-            output,
-            "type task name '{}' to confirm deletion: ",
-            task_name
-        )
-        .context("failed to write the delete confirmation prompt")?;
+        write!(output, "{prompt}").context("failed to write the confirmation prompt")?;
         output
             .flush()
-            .context("failed to flush the delete confirmation prompt")?;
+            .context("failed to flush the confirmation prompt")?;
 
         let mut confirmation = String::new();
         if input
             .read_line(&mut confirmation)
-            .context("failed to read the delete confirmation")?
+            .context("failed to read the confirmation")?
             == 0
         {
             return Ok(false);
         }
         let confirmation = confirmation.trim_end_matches(['\r', '\n']);
-        if confirmation == task_name {
+        if confirmation == expected {
             return Ok(true);
         }
         writeln!(
             output,
-            ">> typed \"{}\" does not match \"{}\"",
-            confirmation, task_name
+            ">> typed \"{confirmation}\" does not match \"{expected}\""
         )
-        .context("failed to write the delete confirmation result")?;
+        .context("failed to write the confirmation result")?;
     }
 }
 
@@ -1455,21 +1506,25 @@ fn stop_check_run(task_name: &str, dir: &Path, timeout_secs: u64, force: bool) -
     Ok(())
 }
 
-fn show_check_run(metadata: &TaskMetadata, dir: Option<&Path>) -> Result<()> {
-    let status = check_status(dir)?;
+fn show_task_details(metadata: &TaskMetadata, status: &str, log_dir: Option<&Path>) {
     println!("{:<14} {}", "Task", metadata.task_name);
     println!("{:<14} {}", "Mode", metadata.mode);
-    println!("{:<14} {status:?}", "Status");
+    println!("{:<14} {status}", "Status");
     if let Some(source) = &metadata.from_task {
         println!("{:<14} {source}", "From task");
     }
-    let Some(dir) = dir else { return Ok(()) };
-    if status == CheckStatus::Failed {
-        let stderr = dir.join("stderr.log");
-        if stderr.is_file() {
-            println!("{:<14} {}", "Run log", stderr.display());
-        }
+    println!("{:<14} {}", "Config", metadata.config_file);
+    if let Some(log_dir) = log_dir {
+        println!(
+            "{:<14} {}",
+            "Run log",
+            log_dir.join("default.log").display()
+        );
     }
+}
+
+fn show_check_result(dir: Option<&Path>, status: CheckStatus) -> Result<()> {
+    let Some(dir) = dir else { return Ok(()) };
     if status != CheckStatus::Completed {
         return Ok(());
     }
@@ -1486,15 +1541,12 @@ fn show_check_run(metadata: &TaskMetadata, dir: Option<&Path>) -> Result<()> {
     };
     println!();
     println!("{:<14} {result}", "Result");
-    if metadata.check_mode() == Some(Mode::SnapshotCheck) {
-        println!("{:<14} {}", "Checked", summary.checked_count);
-    }
+    println!("{:<14} {}", "Checked:", summary.checked_count);
     println!("{:<14} {}", "Missing", summary.miss_count);
     println!("{:<14} {}", "Different", summary.diff_count);
     println!("{:<14} {}", "Skipped", summary.skip_count);
     println!();
     for (label, name) in [
-        ("CheckSummary", "summary.log"),
         ("Missing log", "miss.log"),
         ("Difference", "diff.log"),
         ("Repair SQL", "sql.log"),

@@ -60,18 +60,7 @@ macOS:
   dtscli completion zsh > "$(brew --prefix)/share/zsh/site-functions/_dtscli"
 
 You will need to start a new shell for this setup to take effect."#;
-const CONFIG_AFTER_HELP: &str = r#"Configuration fields
-
-  workspace   Directory containing dt-main, dtscli, and log4rs.yaml.
-              dt-main runs from this directory.
-  log_dir     Base directory for runtime logs of generated migration tasks.
-              A relative path is resolved under workspace.
-  state_dir   Base directory for saved task records and standalone check runs.
-              Records are under tasks/<name>/ and check runs under
-              tasks/<name>/runs/<run-id>/. Defaults to APE_DTS_HOME if set,
-              otherwise $HOME/.ape-dts.
-
-Use 'dtscli config get' to show the effective values and
+const CONFIG_AFTER_HELP: &str = r#"Use 'dtscli config get' to show the effective values and
 'dtscli config set --help' to see how to change them.
 The CLI reads config.json from APE_DTS_HOME if set, otherwise $HOME/.ape-dts."#;
 const CREATE_AFTER_HELP: &str = r#"Examples:
@@ -350,7 +339,7 @@ struct ConfigSetArgs {
     #[arg(
         long,
         value_parser = clap::builder::NonEmptyStringValueParser::new(),
-        help = "Base directory for saved task records and standalone check runs under tasks/. Defaults to APE_DTS_HOME or $HOME/.ape-dts. Relative paths are resolved from the current directory."
+        help = "Base directory for saved task records and standalone check runs under tasks/. Defaults to APE_DTS_HOME or $HOME/.ape-dts. Relative paths are resolved from the current directory. Switching away from a directory containing tasks requires confirmation."
     )]
     state_dir: Option<String>,
 }
@@ -573,13 +562,47 @@ fn handle_config(command: ConfigCommand) -> Result<()> {
                 cfg.log_dir = log_dir;
             }
             if let Some(state_dir) = args.state_dir {
-                cfg.state_dir = Some(resolve_path(&state_dir)?.display().to_string());
+                let state_dir = resolve_path(&state_dir)?;
+                if !confirm_state_dir_switch(&cfg.resolve_state_dir()?, &state_dir)? {
+                    println!("state directory switch cancelled");
+                    return Ok(());
+                }
+                cfg.state_dir = Some(state_dir.display().to_string());
             }
             save_cli_config(&cfg)?;
             warn_if_workspace_binaries_missing(&cfg);
             print_cli_config(cfg)
         }
     }
+}
+
+fn confirm_state_dir_switch(current: &Path, next: &Path) -> Result<bool> {
+    if current == next
+        || current
+            .canonicalize()
+            .ok()
+            .zip(next.canonicalize().ok())
+            .is_some_and(|(current, next)| current == next)
+    {
+        return Ok(true);
+    }
+
+    let count = task_handler::count_tasks(&current.join("tasks"))?;
+    if count == 0 {
+        return Ok(true);
+    }
+
+    println!(
+        "The current state directory ({}) contains {count} task(s). Switching to {} will hide those tasks from dtscli. Their files will remain in the current directory.",
+        current.display(),
+        next.display()
+    );
+    task_handler::confirm(
+        "confirm",
+        "type 'confirm' to switch state directories: ",
+        &mut io::stdin().lock(),
+        &mut io::stdout().lock(),
+    )
 }
 
 fn print_cli_config(mut cfg: CliConfig) -> Result<()> {
