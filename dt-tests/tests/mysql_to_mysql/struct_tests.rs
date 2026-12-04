@@ -77,4 +77,10 @@ mod test {
         runner.base.execute_clean_sqls().await.unwrap();
         runner.close().await.unwrap();
     }
+
+    #[tokio::test]
+    #[serial]
+    async fn struct_composite_foreign_key_test() {
+        TestBase::run_mysql_struct_test("mysql_to_mysql/struct/composite_foreign_key_test").await;
+    }
 }
