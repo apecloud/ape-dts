@@ -21,6 +21,10 @@ Maintenance release based on `release-2.0.26`. Versions now use Cargo-compatible
 
 ### Added
 
+#### General and Platform
+
+- [[648]](https://github.com/apecloud/ape-dts/pull/648) - add standalone structure and snapshot checks to `dtscli`, with INI-file imports and separate logs for each run. Redis supports snapshot checks.
+
 #### MySQL
 
 - [[5fde911e]](https://github.com/apecloud/ape-dts/commit/5fde911e004ffdd34e215a0c53a28039e9f02547) - upgrade `mysql-binlog-connector-rust` to 0.3.5 for MySQL 8.4 binlog status queries, tagged GTID events/resume, and newer heartbeat events
@@ -35,6 +39,11 @@ Maintenance release based on `release-2.0.26`. Versions now use Cargo-compatible
 - [[645]](https://github.com/apecloud/ape-dts/pull/645) - add read-only snapshot checks for standalone Redis and Redis Cluster targets, comparing key types, values, and expiration times
 
 ### Changed
+
+#### General and Platform
+
+- [[648]](https://github.com/apecloud/ape-dts/pull/648) - add `dtscli create --from-task` to derive migration and check tasks, a configurable task state directory, and credential redaction in check dry runs
+- [[648]](https://github.com/apecloud/ape-dts/pull/648) - enable checkpoint-based resume by default for MongoDB and Redis snapshot and CDC tasks generated from connection flags in `dtscli`, using `resume_type=from_target` as for MySQL and PostgreSQL
 
 #### MySQL
 
@@ -58,6 +67,7 @@ Maintenance release based on `release-2.0.26`. Versions now use Cargo-compatible
 - [[619]](https://github.com/apecloud/ape-dts/pull/619) - preserve expression index key parts during structure migration
 - [[619]](https://github.com/apecloud/ape-dts/pull/619) - keep the configured sinker isolation level effective across transactions on reused connections
 - [[634]](https://github.com/apecloud/ape-dts/pull/634) - fix CDC replication of `CREATE TABLE ... AS SELECT` by removing the internal `START TRANSACTION` table option and deferring transactional DDL checkpoint advancement until commit
+- [[649]](https://github.com/apecloud/ape-dts/pull/649) - preserve composite foreign keys and their column order during structure migration and standalone structure checks
 
 #### PostgreSQL
 

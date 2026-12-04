@@ -81,7 +81,22 @@ Show the current config:
 dtscli config get
 ```
 
-By default, local state is stored under `$HOME/.ape-dts`. Set `APE_DTS_HOME` to use another location.
+Set the directory that holds task records and check runs:
+
+```sh
+dtscli config set --state-dir /path/to/dts-state
+dtscli config get
+```
+
+`config get` displays the effective `state_dir`. Task records are stored in
+`<state_dir>/tasks/<name>/`. The default state directory is `$HOME/.ape-dts`,
+or `$APE_DTS_HOME` when set. An explicit `--state-dir` overrides that default.
+Relative state paths passed to `config set` are resolved from the current directory.
+
+The CLI reads `config.json` from `$APE_DTS_HOME` or `$HOME/.ape-dts`. Changing
+`state_dir` switches the task directory used by CLI commands. Existing task
+records and runs stay in their original directory. To manage them again,
+point `state_dir` back to that directory's state root.
 
 ## Create a Task
 
@@ -101,6 +116,8 @@ Supported modes:
 - `struct`
 - `snapshot`
 - `cdc`
+- `struct-check`
+- `snapshot-check`
 
 Use `--preflight` to run checks for the selected mode without starting the task:
 
@@ -128,11 +145,11 @@ Supported database URL schemes:
 - `mysql://`
 - `postgres://`, `postgresql://`, `pg://`
 - `mongodb://`, `mongo://`, `mongodb+srv://`
-- `redis://`
+- `redis://`, `rediss://`
 
 Use `--do` and `--ignore` to filter databases/schemas or tables/collections.
 Separate expressions with commas. Use `db` for a database/schema and `db.table`
-for a table/collection:
+for a table/collection.
 
 ```sh
 dtscli create ... \
@@ -170,8 +187,77 @@ dtscli create --name order_from_file --file ./task_config.ini
 ```
 
 `--name` is still required for local task tracking. Configuration-generation
-options such as `--mode`, `--source`, `--target`, `--do`, and `--set` cannot be
-combined with `--file`.
+options such as `--mode`, `--source`, `--target`, and `--do` cannot be
+combined with `--file`. Only a standalone check INI supports `--set` on import.
+
+## Create from an Existing Task
+
+```sh
+dtscli create --name order_snapshot_copy --mode snapshot --from-task order_sync \
+  --set pipeline.buffer_size=32000
+```
+
+`--from-task` works with all CLI task modes and copies the source task's saved INI
+without editing it. `--name` sets the new task ID, `--mode` selects its execution
+mode, and `--set` applies explicit changes. A mode change adjusts the execution
+settings specific to that mode. Managed logs use the new task name or run ID.
+Use `--dry-run` to preview the new configuration with credentials redacted.
+
+When running a derived CDC task alongside its source task, set a distinct MySQL
+server ID or PostgreSQL slot name with `--set` as appropriate for the source.
+
+## Standalone Checks
+
+Use `struct-check` for database structure or `snapshot-check` for data. Both
+generate `[sinker].sink_type=check` and use the engine's standalone checker.
+MySQL, PostgreSQL, and MongoDB support both modes. Redis supports
+snapshot checks. Use the same engine on both sides.
+
+Create and run a named check using one of these input methods.
+
+```sh
+dtscli create --name orders_schema_check --mode struct-check \
+  --source 'mysql://source:3306' --target 'mysql://target:3306' --do 'shop.*'
+
+dtscli create --name orders_data_check --mode snapshot-check \
+  --from-task orders_cdc --set checker.sample_percent=25
+
+dtscli create --name orders_custom_check --file ./check.ini
+```
+
+Direct connections accept the source and target authentication flags and
+`--do` / `--ignore`. File imports select the check mode from
+`[extractor].extract_type` and `[sinker].sink_type`.
+
+A check derived from a migration starts fresh with its connection, filter, and
+routing settings. If the migration uses a Lua processor, supply an explicit
+standalone check INI with `--file`. Snapshot checks derived from running CDC
+can report temporary differences due to replication lag.
+
+Use `--set` to adjust standalone settings while keeping the selected mode. Use
+`--dry-run` to preview the effective INI with credentials redacted.
+
+```sh
+dtscli list
+dtscli show orders_data_check
+dtscli start orders_data_check
+dtscli show orders_data_check
+```
+
+Each start uses the saved INI and writes a separate run under
+`<state_dir>/tasks/<name>/runs/<run-id>/`.
+The CLI manages the runtime and checker output paths for that run, including
+for imported INIs. `logs` reads the latest run's engine output. `stop` stops
+the running check.
+Run task commands for the same name sequentially. Concurrent starts can launch
+multiple runs, and `list` and `show` follow the last run registered.
+
+`list` and `show` report the latest run's status. `Completed` means the engine
+exited successfully and produced a readable summary. It can include differences
+or skipped items. An abnormal exit or missing or invalid summary yields
+`Failed`. An interrupted run ended by `stop` yields `Stopped`. Once the run
+completes, `show` displays its summary counts and the paths of available
+difference logs. The engine writes the detailed records in JSON Lines format.
 
 ## Manage Tasks
 
