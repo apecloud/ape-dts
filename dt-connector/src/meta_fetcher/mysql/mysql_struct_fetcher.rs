@@ -486,7 +486,6 @@ impl MysqlStructFetcher {
     ) -> anyhow::Result<HashMap<(String, String), Vec<Constraint>>> {
         let mut results: HashMap<(String, String), Vec<Constraint>> = HashMap::new();
 
-        // Check Constraint: https://dev.mysql.com/doc/refman/8.0/en/create-table-check-constraints.html
         let tb_filter = if !db.is_empty() {
             if !self.dbs.contains(db) {
                 return Ok(results);
@@ -512,20 +511,24 @@ impl MysqlStructFetcher {
                 kcu.CONSTRAINT_SCHEMA,
                 kcu.TABLE_NAME,
                 kcu.COLUMN_NAME,
-                kcu.REFERENCED_TABLE_SCHEMA,
                 kcu.REFERENCED_TABLE_NAME,
                 kcu.REFERENCED_COLUMN_NAME
             FROM
                 INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
             JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-            ON kcu.CONSTRAINT_NAME = tc.CONSTRAINT_NAME AND kcu.CONSTRAINT_SCHEMA=tc.CONSTRAINT_SCHEMA
+            ON kcu.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
+                AND kcu.TABLE_SCHEMA = tc.TABLE_SCHEMA
+                AND kcu.TABLE_NAME = tc.TABLE_NAME
+                AND kcu.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
             WHERE
                 {} 
                 AND kcu.REFERENCED_TABLE_SCHEMA = kcu.CONSTRAINT_SCHEMA 
-                AND tc.CONSTRAINT_TYPE = '{}'",
+                AND tc.CONSTRAINT_TYPE = '{}'
+            ORDER BY kcu.CONSTRAINT_SCHEMA, kcu.TABLE_NAME, kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION",
             tb_filter, constraint_type_str,
         );
 
+        let mut foreign_keys = BTreeMap::new();
         let mut rows = sqlx::query(&sql).fetch(&self.conn_pool);
         while let Some(row) = rows.try_next().await? {
             let database_name = Self::get_str_with_null(&row, "CONSTRAINT_SCHEMA")?;
@@ -534,9 +537,24 @@ impl MysqlStructFetcher {
             let column_name = Self::get_str_with_null(&row, "COLUMN_NAME")?;
             let referenced_table_name = Self::get_str_with_null(&row, "REFERENCED_TABLE_NAME")?;
             let referenced_column_name = Self::get_str_with_null(&row, "REFERENCED_COLUMN_NAME")?;
+            let (_, columns, referenced_columns) = foreign_keys
+                .entry((database_name, table_name, constraint_name))
+                .or_insert_with(|| (referenced_table_name, Vec::new(), Vec::new()));
+            columns.push(format!("`{}`", column_name));
+            referenced_columns.push(format!("`{}`", referenced_column_name));
+        }
+
+        for (
+            (database_name, table_name, constraint_name),
+            (referenced_table, columns, referenced_columns),
+        ) in foreign_keys
+        {
             let definition = format!(
-                "(`{}`) REFERENCES `{}`.`{}`(`{}`)",
-                column_name, database_name, referenced_table_name, referenced_column_name
+                "({}) REFERENCES `{}`.`{}`({})",
+                columns.join(","),
+                database_name,
+                referenced_table,
+                referenced_columns.join(","),
             );
             let constraint = Constraint {
                 database_name: database_name.clone(),

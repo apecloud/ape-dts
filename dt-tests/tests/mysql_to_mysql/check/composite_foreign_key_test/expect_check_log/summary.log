@@ -1,0 +1,1 @@
+{"is_consistent":false,"checked_count":2,"miss_count":0,"diff_count":1,"skip_count":0,"tables":[{"schema":"check_composite_fk_test","tb":"child","checked_count":2,"miss_count":0,"diff_count":1,"skip_count":0}]}

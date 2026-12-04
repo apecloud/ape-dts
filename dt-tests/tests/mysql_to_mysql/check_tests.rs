@@ -176,4 +176,10 @@ mod test {
     async fn check_rules_router_test() {
         TestBase::run_check_test("mysql_to_mysql/check/rules_router_test").await;
     }
+
+    #[tokio::test]
+    #[serial]
+    async fn check_composite_foreign_key_test() {
+        TestBase::run_check_test("mysql_to_mysql/check/composite_foreign_key_test").await;
+    }
 }
