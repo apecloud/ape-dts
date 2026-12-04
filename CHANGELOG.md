@@ -7,7 +7,7 @@ Versions follow the project-specific numbering scheme described in the 2.0.27 re
 
 ---
 
-## [2.0.27] - ?
+## [2.0.27] - 2026-12-04
 
 Maintenance release based on `release-2.0.26`. Versions now use Cargo-compatible `<super_major_version>.<major_version>.<minor_version>` numbering: `2.0.27` for a minor update, `2.1.xx` for substantial new features, and `3.0.xx` for major architectural changes.
 
