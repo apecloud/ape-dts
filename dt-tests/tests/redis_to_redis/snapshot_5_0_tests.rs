@@ -52,3 +52,11 @@ mod test {
         TestBase::run_redis_snapshot_test("redis_to_redis/snapshot/5_0/length_test").await;
     }
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn snapshot_large_key() {
+    crate::redis_to_redis::large_key::run("redis_to_redis/snapshot/5_0/large_key")
+        .await
+        .unwrap();
+}

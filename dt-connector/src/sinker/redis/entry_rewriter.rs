@@ -3,9 +3,7 @@ use dt_common::error::DtError;
 use dt_common::log_info;
 use dt_common::meta::redis::{
     redis_entry::RedisEntry,
-    redis_object::{
-        HashObject, ListObject, ModuleObject, RedisCmd, SetObject, StringObject, ZsetObject,
-    },
+    redis_object::{RedisCmd, RedisObject, RedisString},
 };
 
 const CRC64_TABLE: [u64; 256] = [
@@ -270,79 +268,64 @@ const CRC64_TABLE: [u64; 256] = [
 pub struct EntryRewriter {}
 
 impl EntryRewriter {
-    pub fn rewrite_hash(obj: &mut HashObject) -> anyhow::Result<Vec<RedisCmd>> {
-        let mut cmds = vec![];
-        for (k, v) in &obj.value {
-            let (value, expire) = v;
+    /// Consume the decoded object so only commands in the current batch own payloads.
+    pub fn rewrite_object(
+        value: RedisObject,
+    ) -> anyhow::Result<Box<dyn Iterator<Item = RedisCmd> + Send>> {
+        fn command(
+            name: &str,
+            key: &RedisString,
+            args: impl IntoIterator<Item = RedisString>,
+        ) -> RedisCmd {
             let mut cmd = RedisCmd::new();
-            cmd.add_str_arg("hset");
-            cmd.add_redis_arg(&obj.key);
-            cmd.add_redis_arg(k);
-            cmd.add_redis_arg(value);
-            cmds.push(cmd);
-            if let Some(expire) = expire {
-                let mut expire_cmd = RedisCmd::new();
-                expire_cmd.add_str_arg("hpexpireat");
-                expire_cmd.add_redis_arg(&obj.key);
-                expire_cmd.add_str_arg(&expire.to_string());
-                expire_cmd.add_str_arg("fields");
-                expire_cmd.add_str_arg("1");
-                expire_cmd.add_redis_arg(k);
-                cmds.push(expire_cmd);
+            cmd.add_str_arg(name);
+            cmd.add_redis_arg(key);
+            for arg in args {
+                cmd.add_arg(arg.bytes);
             }
+            cmd
         }
-        Ok(cmds)
-    }
-
-    pub fn rewrite_list(obj: &mut ListObject) -> anyhow::Result<Vec<RedisCmd>> {
-        let mut cmds = vec![];
-        for ele in &obj.elements {
-            let mut cmd = RedisCmd::new();
-            cmd.add_str_arg("rpush");
-            cmd.add_redis_arg(&obj.key);
-            cmd.add_redis_arg(ele);
-            cmds.push(cmd);
-        }
-        Ok(cmds)
-    }
-
-    pub fn rewrite_module(_obj: &mut ModuleObject) -> anyhow::Result<Vec<RedisCmd>> {
-        bail!(DtError::RedisResultError(
-            "Redis module rewrite is not implemented".to_string()
-        ))
-    }
-
-    pub fn rewrite_set(obj: &mut SetObject) -> anyhow::Result<Vec<RedisCmd>> {
-        let mut cmds = vec![];
-        for ele in &obj.elements {
-            let mut cmd = RedisCmd::new();
-            cmd.add_str_arg("sadd");
-            cmd.add_redis_arg(&obj.key);
-            cmd.add_redis_arg(ele);
-            cmds.push(cmd);
-        }
-        Ok(cmds)
-    }
-
-    pub fn rewrite_string(obj: &mut StringObject) -> anyhow::Result<Vec<RedisCmd>> {
-        let mut cmd = RedisCmd::new();
-        cmd.add_str_arg("set");
-        cmd.add_redis_arg(&obj.key);
-        cmd.add_redis_arg(&obj.value);
-        Ok(vec![cmd])
-    }
-
-    pub fn rewrite_zset(obj: &mut ZsetObject) -> anyhow::Result<Vec<RedisCmd>> {
-        let mut cmds = vec![];
-        for ele in obj.elements.iter() {
-            let mut cmd = RedisCmd::new();
-            cmd.add_str_arg("zadd");
-            cmd.add_redis_arg(&obj.key);
-            cmd.add_redis_arg(&ele.score);
-            cmd.add_redis_arg(&ele.member);
-            cmds.push(cmd);
-        }
-        Ok(cmds)
+        Ok(match value {
+            RedisObject::String(obj) => {
+                Box::new(std::iter::once(command("set", &obj.key, [obj.value])))
+            }
+            RedisObject::List(obj) => Box::new(
+                obj.elements
+                    .into_iter()
+                    .map(move |v| command("rpush", &obj.key, [v])),
+            ),
+            RedisObject::Set(obj) => Box::new(
+                obj.elements
+                    .into_iter()
+                    .map(move |v| command("sadd", &obj.key, [v])),
+            ),
+            RedisObject::Zset(obj) => Box::new(
+                obj.elements
+                    .into_iter()
+                    .map(move |v| command("zadd", &obj.key, [v.score, v.member])),
+            ),
+            RedisObject::Hash(obj) => Box::new(obj.value.into_iter().flat_map(
+                move |(field, (value, ttl))| {
+                    let expire = ttl.map(|ttl| {
+                        command(
+                            "hpexpireat",
+                            &obj.key,
+                            [
+                                ttl,
+                                RedisString::from("fields".to_string()),
+                                RedisString::from("1".to_string()),
+                                field.clone(),
+                            ],
+                        )
+                    });
+                    std::iter::once(command("hset", &obj.key, [field, value])).chain(expire)
+                },
+            )),
+            RedisObject::Stream(obj) => Box::new(obj.cmds.into_iter()),
+            _ => bail!(DtError::RedisResultError(
+                "Redis object rewrite is not implemented".to_string()
+            )),
+        })
     }
 
     pub fn rewrite_as_restore(entry: &RedisEntry, version: f32) -> anyhow::Result<RedisCmd> {

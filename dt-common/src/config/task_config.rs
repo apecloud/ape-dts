@@ -927,6 +927,7 @@ impl TaskConfig {
                     connection_auth,
                     batch_size,
                     method: loader.get_optional(SINKER, "method")?,
+                    rewrite_threshold_mib: loader.get_optional(SINKER, "rewrite_threshold_mib")?,
                     is_cluster,
                     ttl_tolerance_ms: loader.get_with_default(
                         SINKER,

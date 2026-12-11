@@ -126,3 +126,27 @@ mod test {
         TestBase::run_redis_snapshot_test("redis_to_redis/snapshot/7_0/ttl_test").await;
     }
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn snapshot_large_key() {
+    crate::redis_to_redis::large_key::run("redis_to_redis/snapshot/7_0/large_key")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn snapshot_large_key_to_cluster() {
+    crate::redis_to_redis::large_key::run("redis_to_redis/snapshot/7_0/large_key_to_cluster")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn snapshot_large_key_from_cluster() {
+    crate::redis_to_redis::large_key::run("redis_to_redis/snapshot/7_0/large_key_from_cluster")
+        .await
+        .unwrap();
+}

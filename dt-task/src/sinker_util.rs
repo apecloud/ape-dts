@@ -407,6 +407,7 @@ impl SinkerUtil {
                 connection_auth,
                 batch_size,
                 method,
+                rewrite_threshold_mib,
                 is_cluster,
                 ..
             } => {
@@ -454,6 +455,7 @@ impl SinkerUtil {
                             now_db_id: -1,
                             version,
                             method: method.clone(),
+                            rewrite_threshold_mib,
                             meta_manager: meta_manager.clone(),
                             base_sinker: BaseSinker::new(monitor.clone(), monitor_interval),
                             data_marker: data_marker.clone(),
@@ -472,6 +474,7 @@ impl SinkerUtil {
                             now_db_id: -1,
                             version,
                             method: method.clone(),
+                            rewrite_threshold_mib,
                             meta_manager: meta_manager.clone(),
                             base_sinker: BaseSinker::new(monitor.clone(), monitor_interval),
                             data_marker: data_marker.clone(),

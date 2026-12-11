@@ -87,6 +87,7 @@ pub enum SinkerConfig {
         connection_auth: ConnectionAuthConfig,
         batch_size: usize,
         method: String,
+        rewrite_threshold_mib: u64,
         is_cluster: Option<bool>,
         ttl_tolerance_ms: u64,
     },
