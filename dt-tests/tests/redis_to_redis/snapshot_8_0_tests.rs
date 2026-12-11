@@ -15,12 +15,10 @@ mod test {
     async fn snapshot_json_test() {
         TestBase::run_redis_rejson_snapshot_test("redis_to_redis/snapshot/8_0/json_test").await;
     }
-}
 
-#[tokio::test]
-#[serial_test::serial]
-async fn snapshot_large_key() {
-    crate::redis_to_redis::large_key::run("redis_to_redis/snapshot/8_0/large_key")
-        .await
-        .unwrap();
+    #[tokio::test]
+    #[serial]
+    async fn snapshot_large_key() {
+        TestBase::run_redis_snapshot_test("redis_to_redis/snapshot/8_0/large_key").await;
+    }
 }

@@ -138,16 +138,6 @@ impl RedisTestRunner {
             .execute_cmds_in_cluster(&mut self.dst_conn, &self.base.dst_test_sqls);
     }
 
-    pub fn connections_for_key(
-        &mut self,
-        key: &str,
-    ) -> (&mut redis::Connection, &mut redis::Connection) {
-        (
-            self.src_conn.get_node_conn_by_key(key),
-            self.dst_conn.get_node_conn_by_key(key),
-        )
-    }
-
     pub fn default_connections(&mut self) -> (&mut redis::Connection, &mut redis::Connection) {
         (
             self.src_conn.get_default_conn(),
