@@ -44,6 +44,8 @@ This release builds on 2.0.26 with fixes and features we believe needed to be de
 
 #### Redis
 
+- support batched command writes for large Redis snapshot keys with the opt-in sinker setting `rewrite_threshold_mib`
+
 - [[587]](https://github.com/apecloud/ape-dts/pull/587), [[593]](https://github.com/apecloud/ape-dts/pull/593) - support TLS connections with CA and hostname verification for command connections, PSYNC replication streams, and automatically discovered Redis Cluster nodes
 - [[564]](https://github.com/apecloud/ape-dts/pull/564) - support RDB stream type 26 (`RDB_TYPE_STREAM_LISTPACKS_4`), including parsing the trailing IDMP section; IDMP deduplication state is not migrated
 

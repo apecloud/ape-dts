@@ -158,8 +158,11 @@ snapshot-and-CDC，包括集群只加密场景；MongoDB TLS 测试覆盖 `requi
 | app_name                       | 连接应用名，当前用于 MongoDB                                                                                      | APE_DTS                  | APE_DTS                                                     |
 | is_direct_connection           | MongoDB driver 的 `directConnection` 选项                                                                         | true                     | 不设置（使用 driver 默认行为）                              |
 | is_cluster                     | Redis 是否使用集群模式                                                                                            | true                     | 不设置或空（根据实际连接的 Redis 节点自动判断）             |
+| rewrite_threshold_mib | Redis 快照在 `method=restore` 时改用分批命令写入的 DUMP 大小阈值，单位 MiB；0 表示关闭 | 16 | 0 |
 | ttl_tolerance_ms               | 仅用于 Redis 独立 snapshot check：到期时间比较允许的误差（毫秒）                                                  | 1000                     | 10000                                                       |
 | mongo_require_shard_key_filter | MongoDB update/delete/upsert filter 缺少完整目标 shard key 时是否提前失败                                         | true                     | true                                                        |
+
+快照写入 Redis 3.0 及以上版本且 `rewrite_threshold_mib` 大于 0 时，若源 key 的 DUMP 大小超过阈值且支持改写，sinker 会先删除目标 key，再按每批最多 `batch_size` 条改写命令重建，最后设置源端的绝对过期时间。写入期间可读到部分数据。中断可能留下尚未设置 TTL 的不完整 key；重新投递完整条目时会从头重建。如果源 key 在下次快照前已消失，目标端可能留有残值。单个字符串或集合成员仍须能作为一条命令的参数写入。目标为 Redis 2.8、Module、带字段过期时间的 Hash，以及无法无损重建的 Stream 继续使用 RESTORE。
 
 ## Redis 目标端集群模式
 

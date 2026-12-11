@@ -108,6 +108,7 @@ impl SetObject {
 
 #[derive(Debug, Clone)]
 pub struct StreamObject {
+    pub can_rewrite_losslessly: bool,
     pub key: RedisString,
     pub cmds: Vec<RedisCmd>,
 }
@@ -116,6 +117,7 @@ impl StreamObject {
     pub fn new() -> Self {
         Self {
             key: RedisString::new(),
+            can_rewrite_losslessly: false,
             cmds: vec![],
         }
     }

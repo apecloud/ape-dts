@@ -166,8 +166,11 @@ MSSQL does not support TLS client certificates.
 | app_name                       | connection application name, currently used by MongoDB                                                                         | APE_DTS                  | APE_DTS                                                                 |
 | is_direct_connection           | MongoDB driver `directConnection` option                                                                                       | true                     | not set (driver default)                                                |
 | is_cluster                     | Redis Cluster mode                                                                                                             | true                     | not set or empty (detect from the connected Redis node)                 |
+| rewrite_threshold_mib | Redis snapshot DUMP size threshold in MiB for batched command writes with `method=restore`; 0 disables the fallback | 16 | 0 |
 | ttl_tolerance_ms               | expiration-time tolerance in milliseconds, only for Redis standalone snapshot checks                                           | 1000                     | 10000                                                                   |
 | mongo_require_shard_key_filter | fail fast when a MongoDB update/delete/upsert filter cannot contain the complete target shard key                              | true                     | true                                                                    |
+
+For snapshot writes to Redis 3.0 or later with a positive `rewrite_threshold_mib`, the sinker deletes an eligible destination key whose source DUMP exceeds the threshold, then rebuilds it with at most `batch_size` rewrite commands per batch. After the last batch it applies the source expiration deadline. Readers can see partial values. An interruption can leave a partial key without its TTL until the full entry is replayed. If the source key disappears before the next snapshot, the partial key can remain on the target. Individual strings and collection elements must still fit in a single command argument. Redis 2.8 targets, modules, hashes with field expiration and streams that cannot be rebuilt losslessly use RESTORE.
 
 ## Redis target cluster mode
 

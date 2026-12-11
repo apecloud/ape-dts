@@ -125,4 +125,23 @@ mod test {
     async fn snapshot_ttl_test() {
         TestBase::run_redis_snapshot_test("redis_to_redis/snapshot/7_0/ttl_test").await;
     }
+
+    #[tokio::test]
+    #[serial]
+    async fn snapshot_large_key() {
+        TestBase::run_redis_snapshot_test("redis_to_redis/snapshot/7_0/large_key").await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn snapshot_large_key_to_cluster() {
+        TestBase::run_redis_snapshot_test("redis_to_redis/snapshot/7_0/large_key_to_cluster").await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn snapshot_large_key_from_cluster() {
+        TestBase::run_redis_snapshot_test("redis_to_redis/snapshot/7_0/large_key_from_cluster")
+            .await;
+    }
 }

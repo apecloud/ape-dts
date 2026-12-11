@@ -111,7 +111,8 @@ impl StreamParser {
         }
 
         // Load total number of items inside the stream.
-        reader.read_length().await?;
+        let length = reader.read_length().await?;
+        obj.can_rewrite_losslessly = length > 0 && type_byte < super::RDB_TYPE_STREAM_LISTPACKS_4;
         // Load the last entry ID.
         let last_ms = reader.read_length().await?;
         let last_seq = reader.read_length().await?;
@@ -145,17 +146,19 @@ impl StreamParser {
             let _ = reader.read_length().await?; // first_seq
 
             /* Load the maximal deleted entry ID. */
-            let _ = reader.read_length().await?; // max_deleted_ms
-            let _ = reader.read_length().await?; // max_deleted_seq
+            let deleted_ms = reader.read_length().await?;
+            let deleted_seq = reader.read_length().await?;
 
             /* Load the offset. */
-            let _ = reader.read_length().await?; // offset
+            let added = reader.read_length().await?;
+            obj.can_rewrite_losslessly &= deleted_ms == 0 && deleted_seq == 0 && added == length;
         }
 
         // 2. nConsumerGroup, groupName, ms, seq, PEL, Consumers
 
         // Load the number of groups.
         let n_consumer_group = reader.read_length().await?;
+        obj.can_rewrite_losslessly &= n_consumer_group == 0;
         for _i in 0..n_consumer_group {
             // Load groupName
             let group_name = reader.read_string().await?;
