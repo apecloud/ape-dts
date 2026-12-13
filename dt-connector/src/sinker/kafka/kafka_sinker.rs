@@ -84,11 +84,6 @@ impl KafkaSinker {
             payloads.push((topic, key, payload));
         }
 
-        // TODO: Currently measuring RT for the entire message batch,
-        //       as kafka producer involves internal per-broker merging logic,
-        //       making it impossible to see individual broker RT. This can be optimized in the future.
-        let start_time = Instant::now();
-        let mut rts = LimitedQueue::new(1);
         let messages: Vec<_> = payloads
             .iter()
             .map(|(topic, key, payload)| Record {
@@ -98,11 +93,12 @@ impl KafkaSinker {
                 partition: -1,
             })
             .collect();
+        // The producer may group messages by broker internally, so each call
+        // to send_all contributes one measured sink operation.
+        let start_time = Instant::now();
         self.producer.send_all(&messages)?;
-        rts.push((
-            start_time.elapsed().as_millis() as u64,
-            messages.len() as u64,
-        ));
+        let mut rts = LimitedQueue::new(1);
+        rts.push((start_time.elapsed().as_millis() as u64, 1));
 
         self.base_sinker
             .update_batch_monitor_for(&task_id, batch_size as u64, data_size)
