@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Redis
 
-- support batched Redis snapshot writes with `method=rewrite` and size-based selection with `method=prefer_rewrite` and `rewrite_threshold_mib`. The default `restore` method always uses `RESTORE`.
+- support batched Redis snapshot writes with `method=rewrite`. The default `method=restore` now rewrites supported keys when their DUMP size reaches `force_rewrite_threshold_mb` (512 MB by default). Set the threshold to `0` to keep using `RESTORE` for every key.
 
 #### SQL Server
 

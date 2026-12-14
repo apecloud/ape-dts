@@ -32,7 +32,7 @@ use crate::{call_batch_fn, data_marker::DataMarker, sinker::base_sinker::BaseSin
 pub struct RedisSinker {
     pub cluster_node: Option<ClusterNode>,
     pub batch_size: usize,
-    pub rewrite_threshold_mib: u64,
+    pub force_rewrite_threshold_mb: u64,
     pub conn: Connection,
     pub now_db_id: i64,
     pub version: f32,
@@ -69,7 +69,7 @@ impl Sinker for RedisSinker {
             let mut commands = Self::entry_commands(
                 entry,
                 &self.method,
-                self.rewrite_threshold_mib,
+                self.force_rewrite_threshold_mb,
                 self.version,
             )?;
             // Confirm SELECT and DEL before sending any commands that depend on them.
@@ -151,7 +151,7 @@ impl RedisSinker {
     fn entry_commands(
         entry: RedisEntry,
         method: &RedisWriteMethod,
-        threshold_mib: u64,
+        force_rewrite_threshold_mb: u64,
         target_version: f32,
     ) -> anyhow::Result<EntryCommands> {
         // CDC and RDB auxiliary records (e.g. SCRIPT LOAD) already carry a command.
@@ -159,12 +159,12 @@ impl RedisSinker {
             return Ok(EntryCommands::single(entry.cmd));
         }
         let rewrite = match method {
-            RedisWriteMethod::Restore => false,
-            RedisWriteMethod::Rewrite => true,
-            RedisWriteMethod::PreferRewrite => {
-                EntryRewriter::dump_size(&entry.raw_bytes) as u64
-                    >= threshold_mib.saturating_mul(1 << 20)
+            RedisWriteMethod::Restore => {
+                force_rewrite_threshold_mb > 0
+                    && EntryRewriter::dump_size(&entry.raw_bytes) as u64
+                        >= force_rewrite_threshold_mb.saturating_mul(1_000_000)
             }
+            RedisWriteMethod::Rewrite => true,
         };
         if !rewrite || !EntryRewriter::can_rewrite(&entry.value, target_version) {
             let cmd = EntryRewriter::rewrite_as_restore(&entry, target_version)?;
@@ -442,17 +442,18 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_method_uses_inclusive_dump_size_only_for_prefer_rewrite() {
-        const MIB: usize = 1 << 20;
+    fn restore_forces_rewrite_at_the_configured_dump_size() {
+        const MB: usize = 1_000_000;
         for (method, threshold, dump_size, expected) in [
-            ("", 0, 13, "restore"),
-            ("restore", 1, MIB + 1, "restore"),
+            ("", 512, 13, "restore"),
+            ("", 1, MB, "set"),
+            ("restore", 0, MB + 1, "restore"),
+            ("restore", 1, MB - 1, "restore"),
+            ("restore", 1, MB, "set"),
+            ("restore", 1, MB + 1, "set"),
+            ("restore", u64::MAX, 13, "restore"),
+            ("rewrite", 0, 13, "set"),
             ("rewrite", 1, 13, "set"),
-            ("prefer_rewrite", 0, 13, "set"),
-            ("prefer_rewrite", 1, MIB - 1, "restore"),
-            ("prefer_rewrite", 1, MIB, "set"),
-            ("prefer_rewrite", 1, MIB + 1, "set"),
-            ("prefer_rewrite", u64::MAX, 13, "restore"),
         ] {
             let mut entry = snapshot(RedisObject::String(StringObject {
                 key: String::from("k").into(),
@@ -481,11 +482,7 @@ mod tests {
 
     #[test]
     fn snapshot_commands_and_cdc_pass_through() {
-        for method in [
-            RedisWriteMethod::Restore,
-            RedisWriteMethod::Rewrite,
-            RedisWriteMethod::PreferRewrite,
-        ] {
+        for method in [RedisWriteMethod::Restore, RedisWriteMethod::Rewrite] {
             for (is_base, args) in [
                 (true, ["SCRIPT", "LOAD", "return 1"]),
                 (false, ["RPUSH", "k", "v"]),
@@ -586,10 +583,10 @@ mod tests {
             RedisObject::new("stream"),
             RedisObject::Stream(stream),
         ] {
-            let entry = snapshot(value);
+            let mut entry = snapshot(value);
+            entry.raw_bytes.resize(1_000_000, 0);
             let mut commands =
-                RedisSinker::entry_commands(entry, &RedisWriteMethod::PreferRewrite, 0, 6.2)
-                    .unwrap();
+                RedisSinker::entry_commands(entry, &RedisWriteMethod::Restore, 1, 6.2).unwrap();
             assert!(commands.reset.is_none());
             let mut batch = vec![];
             commands.fill_batch(&mut batch, 2);

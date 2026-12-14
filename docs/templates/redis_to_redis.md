@@ -84,15 +84,15 @@ log_dir=./logs
 | :-------- | :-------- | :-------- | :-------- |
 | repl_port | ape_dts uses PSYNC to pull Redis data, repl_port is used in "replconf listening-port [port]" command | 10008 | 10008 |
 
-To rebuild supported snapshot keys of 10 MiB or more with Redis commands, set these fields in the existing `[sinker]` section. Smaller keys use `RESTORE`.
+With the following settings in `[sinker]`, the sinker rebuilds supported snapshot keys whose DUMP size is at least 512 MB (512,000,000 bytes). Smaller keys use `RESTORE`.
 
 ```ini
-method=prefer_rewrite
-rewrite_threshold_mib=10
+method=restore
+force_rewrite_threshold_mb=512
 batch_size=200
 ```
 
-Use `method=rewrite` to rebuild all supported keys. The default `method=restore` always uses `RESTORE`. See [Redis snapshot writes](/docs/en/config.md#redis-snapshot-writes) for replay behavior and limitations.
+The default threshold is 512 MB. Set `force_rewrite_threshold_mb=0` to always use `RESTORE` with `method=restore`. Use `method=rewrite` to rebuild all supported keys regardless of size. See [Redis snapshot writes](/docs/en/config.md#redis-snapshot-writes) for replay behavior and limitations.
 
 # Snapshot + CDC
 ```

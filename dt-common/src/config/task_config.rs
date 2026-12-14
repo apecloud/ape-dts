@@ -927,7 +927,11 @@ impl TaskConfig {
                     connection_auth,
                     batch_size,
                     method: loader.get_optional(SINKER, "method")?,
-                    rewrite_threshold_mib: loader.get_optional(SINKER, "rewrite_threshold_mib")?,
+                    force_rewrite_threshold_mb: loader.get_with_default(
+                        SINKER,
+                        "force_rewrite_threshold_mb",
+                        super::sinker_config::DEFAULT_REDIS_FORCE_REWRITE_THRESHOLD_MB,
+                    )?,
                     is_cluster,
                     ttl_tolerance_ms: loader.get_with_default(
                         SINKER,
@@ -1618,6 +1622,39 @@ parallel_type={parallel_type}
         ini.read(contents.to_owned())
             .map_err(|error| anyhow!(error))?;
         TaskConfig::from_loader(&IniLoader { ini })
+    }
+
+    #[test]
+    fn redis_snapshot_force_rewrite_threshold() {
+        let ini = r#"[extractor]
+db_type=redis
+extract_type=snapshot
+url=redis://127.0.0.1:6379
+
+[parallelizer]
+parallel_type=redis
+
+[sinker]
+db_type=redis
+sink_type=write
+url=redis://127.0.0.1:6380
+"#;
+        for (setting, expected) in [
+            ("", 512),
+            ("force_rewrite_threshold_mb=0", 0),
+            ("force_rewrite_threshold_mb=10", 10),
+        ] {
+            let config = load_task_config(&format!("{ini}{setting}")).unwrap();
+            let SinkerConfig::Redis {
+                force_rewrite_threshold_mb,
+                ..
+            } = config.sinker
+            else {
+                panic!("expected redis sinker");
+            };
+            assert_eq!(force_rewrite_threshold_mb, expected, "{setting}");
+        }
+        assert!(load_task_config(&format!("{ini}force_rewrite_threshold_mb=-1")).is_err());
     }
 
     #[test]

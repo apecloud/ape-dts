@@ -6,6 +6,7 @@ use crate::config::{
     task_config::APE_DTS,
 };
 
+pub const DEFAULT_REDIS_FORCE_REWRITE_THRESHOLD_MB: u64 = 512;
 pub const DEFAULT_REDIS_TTL_TOLERANCE_MS: u64 = 10000;
 
 #[derive(Clone, Debug)]
@@ -87,7 +88,7 @@ pub enum SinkerConfig {
         connection_auth: ConnectionAuthConfig,
         batch_size: usize,
         method: String,
-        rewrite_threshold_mib: u64,
+        force_rewrite_threshold_mb: u64,
         is_cluster: Option<bool>,
         ttl_tolerance_ms: u64,
     },

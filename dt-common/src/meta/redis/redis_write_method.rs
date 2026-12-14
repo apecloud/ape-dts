@@ -9,9 +9,6 @@ pub enum RedisWriteMethod {
 
     #[strum(serialize = "rewrite")]
     Rewrite,
-
-    #[strum(serialize = "prefer_rewrite")]
-    PreferRewrite,
 }
 
 impl FromStr for RedisWriteMethod {
@@ -19,7 +16,6 @@ impl FromStr for RedisWriteMethod {
     fn from_str(str: &str) -> Result<Self, Self::Err> {
         match str {
             "rewrite" => Ok(Self::Rewrite),
-            "prefer_rewrite" => Ok(Self::PreferRewrite),
             _ => Ok(Self::Restore),
         }
     }
