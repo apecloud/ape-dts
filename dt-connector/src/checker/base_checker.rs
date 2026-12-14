@@ -1258,6 +1258,7 @@ mod tests {
     use anyhow::bail;
     use async_trait::async_trait;
     use dt_common::{config::config_enums::DbType, meta::row_type::RowType, rid};
+    use opendal::services::Memory;
     use tokio::{
         sync::{mpsc, Notify},
         time::{timeout, Duration},
@@ -1293,11 +1294,11 @@ mod tests {
         async fn fetch_rows_by_keys(
             &mut self,
             _table_meta: Arc<CheckerTbMeta>,
-            _lookup_rows: &[&RowData],
+            lookup_rows: &[&RowData],
         ) -> Result<Vec<RowData>> {
             let _ = self.fetch_started.send(());
             self.fetch_gate.notified().await;
-            Err(anyhow::anyhow!("unit-test fetch failure"))
+            Ok(lookup_rows.iter().map(|row| (*row).clone()).collect())
         }
     }
 
@@ -1400,8 +1401,10 @@ mod tests {
     async fn record_checkpoint_does_not_wait_for_older_batches_to_finish() {
         let (fetch_started_tx, mut fetch_started_rx) = mpsc::unbounded_channel();
         let fetch_gate = Arc::new(Notify::new());
+        let output = Operator::new(Memory::default()).unwrap().finish();
         let mut ctx = build_ctx();
         ctx.is_cdc = true;
+        ctx.s3_output = Some((output.clone(), "checkpoint".to_string()));
         let handle = DataCheckerHandle::spawn(
             BlockingFetchChecker {
                 fetch_started: fetch_started_tx,
@@ -1412,8 +1415,6 @@ mod tests {
             4,
             "unit-test",
         );
-        let handle = handle;
-
         handle.enqueue_check(vec![build_row(1)]).await.unwrap();
         timeout(Duration::from_secs(1), fetch_started_rx.recv())
             .await
@@ -1438,6 +1439,16 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+
+        let bytes = output
+            .read("checkpoint/summary.log")
+            .await
+            .unwrap()
+            .to_bytes();
+        let json = std::str::from_utf8(&bytes).unwrap();
+        let summary: CheckSummaryLog = serde_json::from_str(json).unwrap();
+        assert_eq!(summary.checked_count, 1);
+        assert!(summary.is_consistent);
     }
 
     #[tokio::test]

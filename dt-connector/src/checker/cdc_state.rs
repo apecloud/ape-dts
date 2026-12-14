@@ -202,6 +202,10 @@ impl<C: Checker> DataChecker<C> {
         sql_buf: &[u8],
         summary_buf: &[u8],
     ) -> anyhow::Result<()> {
+        // Joining a filename to an empty path would write or delete logs in the working directory.
+        if dir.is_empty() {
+            return Ok(());
+        }
         let path = std::path::Path::new(dir);
         tokio::fs::create_dir_all(path).await?;
         let mut summary_with_newline = summary_buf.to_vec();
