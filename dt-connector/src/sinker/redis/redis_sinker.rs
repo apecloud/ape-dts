@@ -154,10 +154,10 @@ impl RedisSinker {
         force_rewrite_threshold_mb: u64,
         target_version: f32,
     ) -> anyhow::Result<EntryCommands> {
-        // CDC and RDB auxiliary records (e.g. SCRIPT LOAD) already carry a command.
-        if !entry.is_raw() {
+        if !entry.cmd.args.is_empty() {
             return Ok(EntryCommands::single(entry.cmd));
         }
+
         let rewrite = match method {
             RedisWriteMethod::Restore => {
                 force_rewrite_threshold_mb > 0
@@ -166,11 +166,11 @@ impl RedisSinker {
             }
             RedisWriteMethod::Rewrite => true,
         };
-        if !rewrite || !EntryRewriter::can_rewrite(&entry.value, target_version) {
-            let cmd = EntryRewriter::rewrite_as_restore(&entry, target_version)?;
-            return Ok(EntryCommands::single(cmd));
+        if rewrite && EntryRewriter::can_rewrite(&entry.value, target_version) {
+            EntryRewriter::rewrite(entry)
+        } else {
+            EntryRewriter::restore(entry, target_version)
         }
-        EntryRewriter::rewrite_snapshot(entry)
     }
 }
 
@@ -477,6 +477,36 @@ mod tests {
             } else {
                 assert_eq!(batch[0].args[3].len(), dump_size);
             }
+        }
+    }
+
+    #[test]
+    fn key_writes_depend_on_the_payload_and_method() {
+        for is_base in [false, true] {
+            for (method, expected) in [
+                (RedisWriteMethod::Restore, "restore"),
+                (RedisWriteMethod::Rewrite, "set"),
+            ] {
+                let mut entry = snapshot(RedisObject::String(StringObject {
+                    key: String::from("k").into(),
+                    value: String::from("v").into(),
+                }));
+                entry.is_base = is_base;
+                let mut commands = RedisSinker::entry_commands(entry, &method, 0, 7.0).unwrap();
+                let mut batch = vec![];
+                commands.fill_batch(&mut batch, 2);
+                assert_eq!(batch.len(), 1);
+                assert_eq!(batch[0].get_name(), expected);
+                assert_eq!(batch[0].args[1], b"k");
+            }
+        }
+    }
+
+    #[test]
+    fn restore_rejects_missing_encoded_values() {
+        for method in [RedisWriteMethod::Restore, RedisWriteMethod::Rewrite] {
+            let entry = RedisEntry::new();
+            assert!(RedisSinker::entry_commands(entry, &method, 0, 7.0).is_err());
         }
     }
 

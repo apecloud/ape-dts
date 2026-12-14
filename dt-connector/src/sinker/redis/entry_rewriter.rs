@@ -299,7 +299,7 @@ impl EntryRewriter {
         }
     }
 
-    pub(super) fn rewrite_snapshot(entry: RedisEntry) -> anyhow::Result<EntryCommands> {
+    pub(super) fn rewrite(entry: RedisEntry) -> anyhow::Result<EntryCommands> {
         if entry
             .expire_at_ms
             .is_some_and(|at| at <= chrono::Utc::now().timestamp_millis())
@@ -310,13 +310,13 @@ impl EntryRewriter {
             });
         }
 
+        let expire = Self::rewrite_expire(&entry);
         // SET overwrites a string. Replaying collection commands requires a clean key.
         let reset = (!matches!(entry.value, RedisObject::String(_))).then(|| {
             let mut cmd = RedisCmd::from_str_args(&["DEL"]);
-            cmd.add_redis_arg(&entry.key);
+            cmd.add_arg(entry.key.bytes);
             cmd
         });
-        let expire = Self::rewrite_expire(&entry);
         let commands = Self::rewrite_object(entry.value)?;
         Ok(EntryCommands {
             reset,
@@ -384,18 +384,25 @@ impl EntryRewriter {
         })
     }
 
-    pub fn rewrite_as_restore(entry: &RedisEntry, version: f32) -> anyhow::Result<RedisCmd> {
+    pub(super) fn restore(entry: RedisEntry, target_version: f32) -> anyhow::Result<EntryCommands> {
+        if entry.raw_bytes.is_empty() {
+            bail!(DtError::RedisCmdError(
+                "RESTORE requires an encoded Redis value".to_string()
+            ));
+        }
+        // Release the decoded value before allocating the DUMP payload.
+        drop(entry.value);
         let value = Self::create_value_dump(entry.value_type_byte, &entry.raw_bytes);
         let mut cmd = RedisCmd::new();
         cmd.add_str_arg("restore");
-        cmd.add_redis_arg(&entry.key);
+        cmd.add_arg(entry.key.bytes);
         cmd.add_str_arg("0");
         cmd.restore_expire_at_ms = entry.expire_at_ms;
         cmd.add_arg(value);
-        if version >= 3.0 {
+        if target_version >= 3.0 {
             cmd.add_str_arg("replace");
         }
-        Ok(cmd)
+        Ok(EntryCommands::single(cmd))
     }
 
     /// Resolve only RDB RESTORE deadlines; incrementally replicated commands stay unchanged.
