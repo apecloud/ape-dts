@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{bail, Context};
 use byteorder::{BigEndian, ByteOrder};
@@ -34,8 +34,8 @@ impl StreamParser {
                     key.as_bytes().len()
                 ))}
             }
-            let master_ms = BigEndian::read_i64(&key.as_bytes()[..8]); // ms
-            let master_seq = BigEndian::read_i64(&key.as_bytes()[8..]);
+            let master_ms = BigEndian::read_u64(&key.as_bytes()[..8]); // ms
+            let master_seq = BigEndian::read_u64(&key.as_bytes()[8..]);
 
             // value is a listpack
             let elements = reader.read_list_pack().await?;
@@ -70,7 +70,12 @@ impl StreamParser {
                 let flags = Self::next_integer(&mut inx, &elements)?; // [is_same_fields|is_deleted]
                 let entry_ms = Self::next_integer(&mut inx, &elements)?;
                 let entry_seq = Self::next_integer(&mut inx, &elements)?;
-                let value = &format!("{}-{}", entry_ms + master_ms, entry_seq + master_seq);
+                // Redis stores signed listpack deltas for unsigned stream IDs.
+                let value = &format!(
+                    "{}-{}",
+                    master_ms.wrapping_add_signed(entry_ms),
+                    master_seq.wrapping_add_signed(entry_seq)
+                );
 
                 let mut cmd = RedisCmd::new();
                 cmd.add_str_arg("xadd");
@@ -112,12 +117,20 @@ impl StreamParser {
 
         // Load total number of items inside the stream.
         let length = reader.read_length().await?;
-        obj.can_rewrite_losslessly = length > 0 && type_byte < super::RDB_TYPE_STREAM_LISTPACKS_4;
+        let mut min_version: f32 = 5.0;
+        let mut can_rewrite = type_byte < super::RDB_TYPE_STREAM_LISTPACKS_4;
+        let live_entries = obj.cmds.len();
+        if length != live_entries as u64 {
+            bail!(DtError::redis_rdb(
+                "stream length does not match live entries"
+            ));
+        }
         // Load the last entry ID.
         let last_ms = reader.read_length().await?;
         let last_seq = reader.read_length().await?;
         let last_id = format!("{}-{}", last_ms, last_seq);
-        if n_list_pack == 0 {
+        if length == 0 {
+            can_rewrite &= last_ms != 0 || last_seq != 0;
             // Use the XADD MAXLEN 0 trick to generate an empty stream if
             // the key we are serializing is an empty string, which is possible
             // for the Stream type.
@@ -138,7 +151,6 @@ impl StreamParser {
         cmd.add_str_arg("XSETID");
         cmd.add_redis_arg(&master_key);
         cmd.add_str_arg(&last_id);
-        obj.cmds.push(cmd);
 
         if type_byte >= super::RDB_TYPE_STREAM_LISTPACKS_2 {
             // Load the first entry ID.
@@ -151,14 +163,20 @@ impl StreamParser {
 
             /* Load the offset. */
             let added = reader.read_length().await?;
-            obj.can_rewrite_losslessly &= deleted_ms == 0 && deleted_seq == 0 && added == length;
+            if deleted_ms != 0 || deleted_seq != 0 || added != length {
+                min_version = 7.0;
+                cmd.add_str_arg("ENTRIESADDED");
+                cmd.add_str_arg(&added.to_string());
+                cmd.add_str_arg("MAXDELETEDID");
+                cmd.add_str_arg(&format!("{deleted_ms}-{deleted_seq}"));
+            }
         }
+        obj.cmds.push(cmd);
 
         // 2. nConsumerGroup, groupName, ms, seq, PEL, Consumers
 
         // Load the number of groups.
         let n_consumer_group = reader.read_length().await?;
-        obj.can_rewrite_losslessly &= n_consumer_group == 0;
         for _i in 0..n_consumer_group {
             // Load groupName
             let group_name = reader.read_string().await?;
@@ -175,17 +193,18 @@ impl StreamParser {
             cmd.add_redis_arg(&master_key);
             cmd.add_redis_arg(&group_name);
             cmd.add_str_arg(&last_id);
-            obj.cmds.push(cmd);
-
-            /* Load group offset. */
             if type_byte >= super::RDB_TYPE_STREAM_LISTPACKS_2 {
-                reader.read_length().await?; // offset
+                min_version = 7.0;
+                // Redis encodes an unknown entries-read counter as -1.
+                let entries_read = reader.read_length().await? as i64;
+                cmd.add_str_arg("ENTRIESREAD");
+                cmd.add_str_arg(&entries_read.to_string());
             }
+            obj.cmds.push(cmd);
 
             /* Load the global PEL */
             let n_pel = reader.read_length().await?;
-            let mut map_id_to_time = HashMap::new();
-            let mut map_id_to_count = HashMap::new();
+            let mut pending = HashMap::new();
 
             for _ in 0..n_pel {
                 // Load streamId
@@ -200,12 +219,10 @@ impl StreamParser {
                 let delivery_count = reader.read_length().await?.to_string();
 
                 // Save deliveryTime and deliveryCount
-                map_id_to_time.insert(stream_id.clone(), delivery_time);
-                map_id_to_count.insert(stream_id, delivery_count);
+                pending.insert(stream_id, (delivery_time, delivery_count));
             }
 
-            // Generate XCLAIMs for each consumer that happens to
-            // have pending entries. Empty consumers are discarded.
+            // XCLAIM creates the consumer only when there are pending entries.
             let n_consumer = reader.read_length().await?;
             for _i in 0..n_consumer {
                 /* Load consumerName */
@@ -216,11 +233,19 @@ impl StreamParser {
 
                 if type_byte >= super::RDB_TYPE_STREAM_LISTPACKS_3 {
                     // consumer->active_time = rdbLoadMillisecondTime(rdb,RDB_VERSION);
-                    let _ = reader.read_u64().await;
+                    reader.read_u64().await?;
                 }
 
                 /* Consumer PEL */
                 let n_pel = reader.read_length().await?;
+                if n_pel == 0 {
+                    min_version = min_version.max(6.2);
+                    let mut cmd = RedisCmd::from_str_args(&["XGROUP", "CREATECONSUMER"]);
+                    cmd.add_redis_arg(&master_key);
+                    cmd.add_redis_arg(&group_name);
+                    cmd.add_redis_arg(&consumer_name);
+                    obj.cmds.push(cmd);
+                }
                 for _i in 0..n_pel {
                     // Load streamId
                     let ms = reader.read_be_u64().await?;
@@ -236,24 +261,21 @@ impl StreamParser {
                     cmd.add_str_arg("0");
                     cmd.add_str_arg(&stream_id);
                     cmd.add_str_arg("TIME");
-                    let Some(delivery_time) = map_id_to_time.get(&stream_id) else {
+                    let Some((delivery_time, delivery_count)) = pending.remove(&stream_id) else {
                         bail! {DtError::redis_rdb(format!(
-                            "pending stream entry {stream_id} has no delivery time"
+                            "pending stream entry {stream_id} has no delivery metadata"
                         ))}
                     };
-                    cmd.add_str_arg(delivery_time);
+                    cmd.add_str_arg(&delivery_time);
                     cmd.add_str_arg("RETRYCOUNT");
-                    let Some(delivery_count) = map_id_to_count.get(&stream_id) else {
-                        bail! {DtError::redis_rdb(format!(
-                            "pending stream entry {stream_id} has no delivery count"
-                        ))}
-                    };
-                    cmd.add_str_arg(delivery_count);
+                    cmd.add_str_arg(&delivery_count);
                     cmd.add_str_arg("JUSTID");
                     cmd.add_str_arg("FORCE");
                     obj.cmds.push(cmd);
                 }
             }
+            // XCLAIM cannot reproduce pending messages without an owning consumer.
+            can_rewrite &= pending.is_empty();
         }
 
         // 3. IDMP (Idempotent Message Producer) config and entries.
@@ -265,14 +287,6 @@ impl StreamParser {
             // IDMP dedup state can not be expressed as redis commands,
             // so entries are only consumed to keep the reader in sync.
             let n_producer = reader.read_length().await?;
-            if n_producer > 0 {
-                log::warn!(
-                    "stream [{}] has {} IDMP producers, their deduplication state will NOT be migrated",
-                    master_key,
-                    n_producer
-                );
-            }
-
             for _ in 0..n_producer {
                 let _ = reader.read_string().await?; // producer id
                 let n_entry = reader.read_length().await?;
@@ -287,6 +301,22 @@ impl StreamParser {
             let _ = reader.read_length().await?; // iids_duplicates
         }
 
+        // A deleted message can stay pending, but XCLAIM cannot recreate that PEL entry.
+        if n_consumer_group > 0 && can_rewrite {
+            let mut pending: HashSet<_> = obj.cmds[live_entries..]
+                .iter()
+                .filter(|cmd| cmd.args[0] == b"XCLAIM")
+                .map(|cmd| cmd.args[5].as_slice())
+                .collect();
+            for cmd in &obj.cmds[..live_entries] {
+                if pending.is_empty() {
+                    break;
+                }
+                pending.remove(cmd.args[2].as_slice());
+            }
+            can_rewrite = pending.is_empty();
+        }
+        obj.min_rewrite_version = can_rewrite.then_some(min_version);
         Ok(obj)
     }
 

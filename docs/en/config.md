@@ -166,11 +166,22 @@ MSSQL does not support TLS client certificates.
 | app_name                       | connection application name, currently used by MongoDB                                                                         | APE_DTS                  | APE_DTS                                                                 |
 | is_direct_connection           | MongoDB driver `directConnection` option                                                                                       | true                     | not set (driver default)                                                |
 | is_cluster                     | Redis Cluster mode                                                                                                             | true                     | not set or empty (detect from the connected Redis node)                 |
-| rewrite_threshold_mib | Redis snapshot DUMP size threshold in MiB for batched command writes with `method=restore`; 0 disables the fallback | 16 | 0 |
+| method | Redis snapshot write method. Choose `restore`, `rewrite` or `prefer_rewrite` | prefer_rewrite | restore |
+| rewrite_threshold_mib | Minimum serialized DUMP size in MiB for `prefer_rewrite`. A value of `0` selects all eligible keys | 10 | 0 |
 | ttl_tolerance_ms               | expiration-time tolerance in milliseconds, only for Redis standalone snapshot checks                                           | 1000                     | 10000                                                                   |
 | mongo_require_shard_key_filter | fail fast when a MongoDB update/delete/upsert filter cannot contain the complete target shard key                              | true                     | true                                                                    |
 
-For snapshot writes to Redis 3.0 or later with a positive `rewrite_threshold_mib`, the sinker deletes an eligible destination key whose source DUMP exceeds the threshold, then rebuilds it with at most `batch_size` rewrite commands per batch. After the last batch it applies the source expiration deadline. Readers can see partial values. An interruption can leave a partial key without its TTL until the full entry is replayed. If the source key disappears before the next snapshot, the partial key can remain on the target. Individual strings and collection elements must still fit in a single command argument. Redis 2.8 targets, modules, hashes with field expiration and streams that cannot be rebuilt losslessly use RESTORE.
+## Redis snapshot writes
+
+`[sinker].method` applies to RDB keys in `snapshot`, `snapshot_file` and the snapshot phase of `snapshot_and_cdc`. CDC commands and RDB commands such as `SCRIPT LOAD` pass through unchanged.
+
+- `restore` sends a single `RESTORE` per key, regardless of size.
+- `rewrite` rebuilds supported strings, lists, sets, sorted sets, hashes and streams with Redis commands, regardless of size.
+- `prefer_rewrite` uses `rewrite` when the serialized DUMP size is at least `rewrite_threshold_mib` MiB and `RESTORE` below that threshold. The size includes the type, encoded value, version and checksum.
+
+Both rewrite modes use `RESTORE` for module values and for metadata that the target commands cannot reproduce, including hash field deadlines before Redis 7.4 and streams with deleted messages still pending. The target must accept the serialized format and have any required modules. Recreating stream consumers resets their idle times.
+
+The sinker overwrites strings with `SET`. For collections, it deletes the target key before rebuilding it, including on replay. Each batch contains at most `batch_size` commands. Individual strings and collection elements must fit in a single command. The sinker applies the original key expiration deadline last with `PEXPIREAT`. Readers can see partial values. An interruption can leave a partial key without a TTL until the full entry is replayed. If the source key disappears before the next snapshot, the partial key can remain on the target.
 
 ## Redis target cluster mode
 

@@ -267,9 +267,65 @@ const CRC64_TABLE: [u64; 256] = [
 
 pub struct EntryRewriter {}
 
+pub(super) struct EntryCommands {
+    pub reset: Option<RedisCmd>,
+    commands: Box<dyn Iterator<Item = RedisCmd> + Send>,
+}
+
+impl EntryCommands {
+    pub fn single(cmd: RedisCmd) -> Self {
+        Self {
+            reset: None,
+            commands: Box::new(std::iter::once(cmd)),
+        }
+    }
+
+    pub fn fill_batch(&mut self, pending: &mut Vec<RedisCmd>, limit: usize) {
+        pending.extend(self.commands.by_ref().take(limit - pending.len()));
+    }
+}
+
 impl EntryRewriter {
+    pub fn can_rewrite(value: &RedisObject, target_version: f32) -> bool {
+        match value {
+            RedisObject::Module(_) | RedisObject::Unknown => false,
+            RedisObject::Stream(stream) => stream
+                .min_rewrite_version
+                .is_some_and(|min| target_version >= min),
+            RedisObject::Hash(hash) => {
+                target_version >= 7.4 || hash.value.values().all(|(_, ttl)| ttl.is_none())
+            }
+            _ => true,
+        }
+    }
+
+    pub(super) fn rewrite_snapshot(entry: RedisEntry) -> anyhow::Result<EntryCommands> {
+        if entry
+            .expire_at_ms
+            .is_some_and(|at| at <= chrono::Utc::now().timestamp_millis())
+        {
+            return Ok(EntryCommands {
+                reset: None,
+                commands: Box::new(std::iter::empty()),
+            });
+        }
+
+        // SET overwrites a string. Replaying collection commands requires a clean key.
+        let reset = (!matches!(entry.value, RedisObject::String(_))).then(|| {
+            let mut cmd = RedisCmd::from_str_args(&["DEL"]);
+            cmd.add_redis_arg(&entry.key);
+            cmd
+        });
+        let expire = Self::rewrite_expire(&entry);
+        let commands = Self::rewrite_object(entry.value)?;
+        Ok(EntryCommands {
+            reset,
+            commands: Box::new(commands.chain(expire)),
+        })
+    }
+
     /// Consume the decoded object so only commands in the current batch own payloads.
-    pub fn rewrite_object(
+    fn rewrite_object(
         value: RedisObject,
     ) -> anyhow::Result<Box<dyn Iterator<Item = RedisCmd> + Send>> {
         fn command(
@@ -367,19 +423,21 @@ impl EntryRewriter {
         Ok(true)
     }
 
-    pub fn rewrite_expire(entry: &RedisEntry) -> anyhow::Result<Option<RedisCmd>> {
-        if entry.expire_ms == 0 {
-            return Ok(None);
-        }
-        let mut cmd = RedisCmd::new();
-        cmd.add_str_arg("pexpire");
+    fn rewrite_expire(entry: &RedisEntry) -> Option<RedisCmd> {
+        let deadline = entry.expire_at_ms?;
+        let mut cmd = RedisCmd::from_str_args(&["PEXPIREAT"]);
         cmd.add_redis_arg(&entry.key);
-        cmd.add_str_arg(&entry.expire_ms.to_string());
-        Ok(Some(cmd))
+        cmd.add_str_arg(&deadline.to_string());
+        Some(cmd)
+    }
+
+    pub(super) fn dump_size(val: &[u8]) -> usize {
+        // A type byte, the encoded value, a two-byte version and an eight-byte CRC.
+        val.len() + 11
     }
 
     fn create_value_dump(type_byte: u8, val: &[u8]) -> Vec<u8> {
-        let mut buf: Vec<u8> = Vec::new();
+        let mut buf = Vec::with_capacity(Self::dump_size(val));
         buf.push(type_byte);
         buf.extend_from_slice(val);
         buf.extend_from_slice(&6u16.to_le_bytes());

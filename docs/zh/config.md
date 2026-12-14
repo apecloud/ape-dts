@@ -158,11 +158,22 @@ snapshot-and-CDC，包括集群只加密场景；MongoDB TLS 测试覆盖 `requi
 | app_name                       | 连接应用名，当前用于 MongoDB                                                                                      | APE_DTS                  | APE_DTS                                                     |
 | is_direct_connection           | MongoDB driver 的 `directConnection` 选项                                                                         | true                     | 不设置（使用 driver 默认行为）                              |
 | is_cluster                     | Redis 是否使用集群模式                                                                                            | true                     | 不设置或空（根据实际连接的 Redis 节点自动判断）             |
-| rewrite_threshold_mib | Redis 快照在 `method=restore` 时改用分批命令写入的 DUMP 大小阈值，单位 MiB；0 表示关闭 | 16 | 0 |
+| method | Redis 快照写入方式，可选 `restore`、`rewrite`、`prefer_rewrite` | prefer_rewrite | restore |
+| rewrite_threshold_mib | 仅在 `prefer_rewrite` 下生效，按序列化后的 DUMP 大小判断，单位为 MiB。设为 `0` 时改写所有支持的 key | 10 | 0 |
 | ttl_tolerance_ms               | 仅用于 Redis 独立 snapshot check：到期时间比较允许的误差（毫秒）                                                  | 1000                     | 10000                                                       |
 | mongo_require_shard_key_filter | MongoDB update/delete/upsert filter 缺少完整目标 shard key 时是否提前失败                                         | true                     | true                                                        |
 
-快照写入 Redis 3.0 及以上版本且 `rewrite_threshold_mib` 大于 0 时，若源 key 的 DUMP 大小超过阈值且支持改写，sinker 会先删除目标 key，再按每批最多 `batch_size` 条改写命令重建，最后设置源端的绝对过期时间。写入期间可读到部分数据。中断可能留下尚未设置 TTL 的不完整 key；重新投递完整条目时会从头重建。如果源 key 在下次快照前已消失，目标端可能留有残值。单个字符串或集合成员仍须能作为一条命令的参数写入。目标为 Redis 2.8、Module、带字段过期时间的 Hash，以及无法无损重建的 Stream 继续使用 RESTORE。
+## Redis 快照写入
+
+`[sinker].method` 作用于 `snapshot`、`snapshot_file` 和 `snapshot_and_cdc` 快照阶段的 RDB 键值。CDC 命令和 RDB 中的 `SCRIPT LOAD` 等命令原样写入。
+
+- `restore` 对每个 key 都使用一条 `RESTORE`，忽略大小阈值。
+- `rewrite` 使用 Redis 命令重建支持的 String、List、Set、ZSet、Hash 和 Stream，忽略大小阈值。
+- `prefer_rewrite` 在 DUMP 大小大于或等于 `rewrite_threshold_mib` MiB 时使用 `rewrite`，低于阈值时使用 `RESTORE`。大小包含类型、编码后的值、版本和校验和。
+
+两种改写模式遇到 Module 或目标端命令无法还原的元数据时都会使用 `RESTORE`，例如目标 Redis 低于 7.4 时带字段过期时间的 Hash，以及仍有已删除消息待确认的 Stream。目标端需要支持相应的序列化格式并安装所需模块。重建 Stream 消费者会重置其空闲时间。
+
+字符串通过一条 `SET` 覆盖。集合类型先删除目标 key，再分批重建，重放完整条目时也从头重建。每批最多写入 `batch_size` 条命令，单个字符串或集合成员仍需能用一条命令写入。最后用 `PEXPIREAT` 设置源端的绝对过期时间。写入期间可以读到部分数据。中断可能留下未设置 TTL 的不完整 key。如果源 key 在下次快照前已消失，目标端可能留有残值。
 
 ## Redis 目标端集群模式
 

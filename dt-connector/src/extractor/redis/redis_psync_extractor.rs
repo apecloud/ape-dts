@@ -157,7 +157,13 @@ impl RedisPsyncExtractor {
         let psync_cmd = RedisCmd::from_str_args(&["PSYNC", &repl_id, &repl_offset]);
         log_info!("PSYNC command: {}", psync_cmd.to_string());
         self.conn.send(&psync_cmd).await?;
-        let value = self.conn.read().await?;
+        // Redis sends LF keepalives while another background job delays the snapshot.
+        let value = loop {
+            match self.conn.read_with_len().await? {
+                (Value::Nil, 1) => continue,
+                (reply, _) => break reply,
+            }
+        };
 
         if let Value::Status(s) = value {
             log_info!("PSYNC command response status: {:?}", s);

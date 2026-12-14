@@ -84,6 +84,16 @@ log_dir=./logs
 | :-------- | :-------- | :-------- | :-------- |
 | repl_port | ape_dts uses PSYNC to pull Redis data, repl_port is used in "replconf listening-port [port]" command | 10008 | 10008 |
 
+To rebuild supported snapshot keys of 10 MiB or more with Redis commands, set these fields in the existing `[sinker]` section. Smaller keys use `RESTORE`.
+
+```ini
+method=prefer_rewrite
+rewrite_threshold_mib=10
+batch_size=200
+```
+
+Use `method=rewrite` to rebuild all supported keys. The default `method=restore` always uses `RESTORE`. See [Redis snapshot writes](/docs/en/config.md#redis-snapshot-writes) for replay behavior and limitations.
+
 # Snapshot + CDC
 ```
 [extractor]

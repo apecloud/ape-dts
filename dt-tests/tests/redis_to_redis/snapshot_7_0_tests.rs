@@ -144,4 +144,10 @@ mod test {
         TestBase::run_redis_snapshot_test("redis_to_redis/snapshot/7_0/large_key_from_cluster")
             .await;
     }
+
+    #[tokio::test]
+    #[serial]
+    async fn snapshot_large_key_restore() {
+        TestBase::run_redis_snapshot_test("redis_to_redis/snapshot/7_0/large_key_restore").await;
+    }
 }

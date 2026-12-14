@@ -90,25 +90,25 @@ impl HashParser {
         reader: &mut RdbReader<'_>,
         is_pre: bool,
     ) -> anyhow::Result<()> {
-        let min_expire: i64 = if is_pre {
-            reader.read_u64().await? as i64
-        } else {
-            0
-        };
+        // PRE_GA stores absolute deadlines. GA stores nonzero TTLs relative to minExpire.
+        let min_expire = if is_pre { 0 } else { reader.read_u64().await? };
         let size = reader.read_length().await?;
         for _ in 0..size {
-            let mut expire: i64 = reader.read_length().await? as i64; // 这里报错：illegal length special=true
-            if !is_pre && expire != 0 {
-                expire += min_expire - 1
-            }
+            let ttl = reader.read_length().await?;
+            let expire = match ttl {
+                0 => None,
+                _ if is_pre => Some(ttl),
+                _ => Some(
+                    min_expire
+                        .checked_add(ttl - 1)
+                        .ok_or_else(|| DtError::redis_rdb("hash field deadline overflow"))?,
+                ),
+            };
             let key = reader.read_string().await?;
             let value = reader.read_string().await?;
             obj.value.insert(
                 key,
-                (
-                    value,
-                    Some(RedisString::from(expire.to_string().as_bytes().to_vec())),
-                ),
+                (value, expire.map(|at| RedisString::from(at.to_string()))),
             );
         }
         Ok(())
@@ -124,13 +124,15 @@ impl HashParser {
             reader.read_u64().await?;
         }
         let list = reader.read_list_pack().await?;
-        let size = list.len();
-        for i in (0..size).step_by(3) {
-            let key = list[i].clone();
-            let value = list[i + 1].clone();
-            let expire = list[i + 2].as_bytes();
-            obj.value
-                .insert(key, (value, Some(RedisString::from(expire.to_vec()))));
+        let mut fields = list.into_iter();
+        while let Some(key) = fields.next() {
+            let (Some(value), Some(expiry)) = (fields.next(), fields.next()) else {
+                bail!(DtError::redis_rdb(
+                    "invalid hash listpack with field expiration"
+                ));
+            };
+            let expiry = (expiry.as_bytes() != b"0").then_some(expiry);
+            obj.value.insert(key, (value, expiry));
         }
         Ok(())
     }

@@ -15,7 +15,7 @@ use dt_common::{
             cluster_node::ClusterNode,
             command::{cmd_encoder::CmdEncoder, key_parser::KeyParser},
             redis_entry::RedisEntry,
-            redis_object::{RedisCmd, RedisObject},
+            redis_object::RedisCmd,
             redis_write_method::RedisWriteMethod,
         },
         row_data::RowData,
@@ -26,7 +26,7 @@ use dt_common::{
 use redis::{Connection, ConnectionLike, Value};
 use tokio::{sync::RwLock, time::Instant};
 
-use super::entry_rewriter::EntryRewriter;
+use super::entry_rewriter::{EntryCommands, EntryRewriter};
 use crate::{call_batch_fn, data_marker::DataMarker, sinker::base_sinker::BaseSinker, Sinker};
 
 pub struct RedisSinker {
@@ -46,7 +46,7 @@ pub struct RedisSinker {
 
 #[async_trait]
 impl Sinker for RedisSinker {
-    async fn sink_raw(&mut self, mut data: Vec<DtItem>, _batch: bool) -> anyhow::Result<()> {
+    async fn sink_raw(&mut self, data: Vec<DtItem>, _batch: bool) -> anyhow::Result<()> {
         if data.is_empty() {
             return Ok(());
         }
@@ -57,45 +57,38 @@ impl Sinker for RedisSinker {
         } else {
             self.batch_size.max(1)
         };
+        let entries = data.len();
         let mut data_size = 0;
         let mut count = 0;
-        for item in &mut data {
+        for item in data {
             data_size += item.dt_data.get_data_size();
-            let DtData::Redis { entry } = &mut item.dt_data else {
+            let DtData::Redis { entry } = item.dt_data else {
                 continue;
             };
-            if let Some(cmd) = self.select_db(entry)? {
-                pending.push(cmd);
-                count += 1;
-                if pending.len() == limit {
-                    self.batch_sink(&mut pending).await?;
-                    pending.clear();
-                }
-            }
-            if Self::should_rewrite_restore(
+            let select = self.select_db(&entry)?;
+            let mut commands = Self::entry_commands(
                 entry,
                 &self.method,
                 self.rewrite_threshold_mib,
                 self.version,
-            ) {
-                self.batch_sink(&mut pending).await?;
-                pending.clear();
-                count += self.sink_large_key(entry, limit).await?;
-                continue;
-            }
-            for cmd in self.entry_commands(entry)? {
+            )?;
+            // Confirm SELECT and DEL before sending any commands that depend on them.
+            for cmd in select.into_iter().chain(commands.reset.take()) {
                 pending.push(cmd);
-                count += 1;
-                if pending.len() == limit {
-                    self.batch_sink(&mut pending).await?;
-                    pending.clear();
+                count += self.flush(&mut pending).await?;
+            }
+            loop {
+                commands.fill_batch(&mut pending, limit);
+                if pending.len() < limit {
+                    break;
                 }
+                count += self.flush(&mut pending).await?;
             }
         }
-        self.batch_sink(&mut pending).await?;
+        count += self.flush(&mut pending).await?;
         if limit == 1 {
             self.base_sinker
-                .update_serial_monitor(data.len() as u64, data_size)
+                .update_serial_monitor(entries as u64, data_size)
                 .await?;
         } else {
             self.base_sinker
@@ -129,6 +122,13 @@ impl Sinker for RedisSinker {
 
 /// sink raw
 impl RedisSinker {
+    async fn flush(&mut self, pending: &mut Vec<RedisCmd>) -> anyhow::Result<u64> {
+        self.batch_sink(pending).await?;
+        let count = pending.len();
+        pending.clear();
+        Ok(count as u64)
+    }
+
     fn select_db(&mut self, entry: &RedisEntry) -> anyhow::Result<Option<RedisCmd>> {
         let dst_db_id = if let Some(router) = &self.router {
             router
@@ -149,93 +149,28 @@ impl RedisSinker {
     }
 
     fn entry_commands(
-        &self,
-        entry: &mut RedisEntry,
-    ) -> anyhow::Result<Box<dyn Iterator<Item = RedisCmd> + Send>> {
-        if matches!(self.method, RedisWriteMethod::Rewrite)
-            && !matches!(entry.value, RedisObject::Module(_))
-        {
-            let expire = EntryRewriter::rewrite_expire(entry)?;
-            let value = std::mem::replace(&mut entry.value, RedisObject::Unknown);
-            return Ok(Box::new(
-                EntryRewriter::rewrite_object(value)?.chain(expire),
-            ));
-        }
-        let cmd = if entry.is_raw() {
-            EntryRewriter::rewrite_as_restore(entry, self.version)?
-        } else {
-            std::mem::take(&mut entry.cmd)
-        };
-        Ok(Box::new(std::iter::once(cmd)))
-    }
-
-    fn should_rewrite_restore(
-        entry: &RedisEntry,
+        entry: RedisEntry,
         method: &RedisWriteMethod,
         threshold_mib: u64,
         target_version: f32,
-    ) -> bool {
-        if target_version < 3.0
-            || threshold_mib == 0
-            || !matches!(method, RedisWriteMethod::Restore)
-            || !entry.is_raw()
-        {
-            return false;
+    ) -> anyhow::Result<EntryCommands> {
+        // CDC and RDB auxiliary records (e.g. SCRIPT LOAD) already carry a command.
+        if !entry.is_raw() {
+            return Ok(EntryCommands::single(entry.cmd));
         }
-        // DUMP includes the type byte, two-byte version and eight-byte checksum.
-        let dump_size = entry.raw_bytes.len() as u64 + 11;
-        dump_size > threshold_mib.saturating_mul(1 << 20)
-            && match &entry.value {
-                RedisObject::Stream(stream) => {
-                    target_version >= 5.0 && stream.can_rewrite_losslessly
-                }
-                // Preserve module data and hash field expiry metadata verbatim.
-                RedisObject::Module(_) | RedisObject::Unknown => false,
-                RedisObject::Hash(hash) => hash.value.values().all(|(_, ttl)| ttl.is_none()),
-                _ => true,
+        let rewrite = match method {
+            RedisWriteMethod::Restore => false,
+            RedisWriteMethod::Rewrite => true,
+            RedisWriteMethod::PreferRewrite => {
+                EntryRewriter::dump_size(&entry.raw_bytes) as u64
+                    >= threshold_mib.saturating_mul(1 << 20)
             }
-    }
-
-    async fn sink_large_key(
-        &mut self,
-        entry: &mut RedisEntry,
-        limit: usize,
-    ) -> anyhow::Result<u64> {
-        if entry
-            .expire_at_ms
-            .is_some_and(|at| at <= chrono::Utc::now().timestamp_millis())
-        {
-            return Ok(0);
+        };
+        if !rewrite || !EntryRewriter::can_rewrite(&entry.value, target_version) {
+            let cmd = EntryRewriter::rewrite_as_restore(&entry, target_version)?;
+            return Ok(EntryCommands::single(cmd));
         }
-        let value = std::mem::replace(&mut entry.value, RedisObject::Unknown);
-        let commands = EntryRewriter::rewrite_object(value)?;
-        let mut del = RedisCmd::from_str_args(&["DEL"]);
-        del.add_redis_arg(&entry.key);
-        self.batch_sink(std::slice::from_mut(&mut del)).await?;
-
-        let mut count = 1;
-        for mut batch in Self::rewrite_batches(commands, limit) {
-            self.batch_sink(&mut batch).await?;
-            count += batch.len() as u64;
-        }
-        if let Some(deadline) = entry.expire_at_ms {
-            let mut expire = RedisCmd::from_str_args(&["PEXPIREAT"]);
-            expire.add_redis_arg(&entry.key);
-            expire.add_str_arg(&deadline.to_string());
-            self.batch_sink(std::slice::from_mut(&mut expire)).await?;
-            count += 1;
-        }
-        Ok(count)
-    }
-
-    fn rewrite_batches(
-        mut commands: impl Iterator<Item = RedisCmd>,
-        limit: usize,
-    ) -> impl Iterator<Item = Vec<RedisCmd>> {
-        std::iter::from_fn(move || {
-            let batch: Vec<_> = commands.by_ref().take(limit).collect();
-            (!batch.is_empty()).then_some(batch)
-        })
+        EntryRewriter::rewrite_snapshot(entry)
     }
 }
 
@@ -491,56 +426,176 @@ impl RedisSinker {
 
 #[cfg(test)]
 mod tests {
-    use dt_common::meta::redis::redis_object::ListObject;
+    use dt_common::meta::redis::redis_object::{
+        HashObject, ListObject, RedisObject, StreamObject, StringObject,
+    };
 
     use super::*;
 
-    #[test]
-    fn large_key_restore_threshold_uses_dump_size() {
+    fn snapshot(value: RedisObject) -> RedisEntry {
         let mut entry = RedisEntry::new();
+        entry.key = String::from("k").into();
         entry.is_base = true;
-        entry.value = RedisObject::new("list");
-        let restore = RedisWriteMethod::Restore;
-        for (dump_size, expected) in [(1 << 20, false), ((1 << 20) + 1, true)] {
-            entry.raw_bytes.resize(dump_size - 11, 0);
-            assert_eq!(
-                RedisSinker::should_rewrite_restore(&entry, &restore, 1, 3.0),
-                expected
-            );
-        }
-        assert!(!RedisSinker::should_rewrite_restore(
-            &entry, &restore, 0, 3.0
-        ));
-        assert!(!RedisSinker::should_rewrite_restore(
-            &entry,
-            &RedisWriteMethod::Rewrite,
-            1,
-            3.0
-        ));
-        assert!(!RedisSinker::should_rewrite_restore(
-            &entry, &restore, 1, 2.8
-        ));
-        entry.is_base = false;
-        assert!(!RedisSinker::should_rewrite_restore(
-            &entry, &restore, 1, 3.0
-        ));
+        entry.value = value;
+        entry.raw_bytes = vec![1, b'v'];
+        entry
     }
 
     #[test]
-    fn large_key_list_rewrite_batches_preserve_order() {
-        let list = ListObject {
-            key: String::from("list").into(),
-            elements: (0..5).map(|n| n.to_string().into()).collect(),
-        };
-        let commands = EntryRewriter::rewrite_object(RedisObject::List(list)).unwrap();
-        let mut batches = RedisSinker::rewrite_batches(commands, 2);
-        for values in [&["0", "1"][..], &["2", "3"], &["4"]] {
-            let batch = batches.next().unwrap();
-            assert_eq!(batch.len(), values.len());
-            for (cmd, value) in batch.iter().zip(values) {
-                assert_eq!(cmd.args, [b"rpush".as_slice(), b"list", value.as_bytes()]);
+    fn snapshot_method_uses_inclusive_dump_size_only_for_prefer_rewrite() {
+        const MIB: usize = 1 << 20;
+        for (method, threshold, dump_size, expected) in [
+            ("", 0, 13, "restore"),
+            ("restore", 1, MIB + 1, "restore"),
+            ("rewrite", 1, 13, "set"),
+            ("prefer_rewrite", 0, 13, "set"),
+            ("prefer_rewrite", 1, MIB - 1, "restore"),
+            ("prefer_rewrite", 1, MIB, "set"),
+            ("prefer_rewrite", 1, MIB + 1, "set"),
+            ("prefer_rewrite", u64::MAX, 13, "restore"),
+        ] {
+            let mut entry = snapshot(RedisObject::String(StringObject {
+                key: String::from("k").into(),
+                value: vec![0, 255].into(),
+            }));
+            entry.raw_bytes.resize(dump_size - 11, 0);
+            let mut commands =
+                RedisSinker::entry_commands(entry, &method.parse().unwrap(), threshold, 2.8)
+                    .unwrap();
+            assert!(commands.reset.is_none());
+            let mut batch = vec![];
+            commands.fill_batch(&mut batch, 2);
+            assert_eq!(batch.len(), 1);
+            assert_eq!(
+                batch[0].get_name(),
+                expected,
+                "{method} {threshold} {dump_size}"
+            );
+            if expected == "set" {
+                assert_eq!(batch[0].args[2], [0, 255]);
+            } else {
+                assert_eq!(batch[0].args[3].len(), dump_size);
             }
         }
-        assert!(batches.next().is_none());
+    }
+
+    #[test]
+    fn snapshot_commands_and_cdc_pass_through() {
+        for method in [
+            RedisWriteMethod::Restore,
+            RedisWriteMethod::Rewrite,
+            RedisWriteMethod::PreferRewrite,
+        ] {
+            for (is_base, args) in [
+                (true, ["SCRIPT", "LOAD", "return 1"]),
+                (false, ["RPUSH", "k", "v"]),
+            ] {
+                let mut entry = RedisEntry::new();
+                entry.is_base = is_base;
+                entry.cmd = RedisCmd::from_str_args(&args);
+                let mut commands = RedisSinker::entry_commands(entry, &method, 0, 7.0).unwrap();
+                assert!(commands.reset.is_none());
+                let mut batch = vec![];
+                commands.fill_batch(&mut batch, 2);
+                assert_eq!(batch.len(), 1);
+                assert_eq!(batch[0].args_to_string(), args);
+            }
+        }
+    }
+
+    #[test]
+    fn list_rewrite_resets_once_and_batches_in_order() {
+        let entry = snapshot(RedisObject::List(ListObject {
+            key: String::from("k").into(),
+            elements: (0..5).map(|n| n.to_string().into()).collect(),
+        }));
+        let mut commands =
+            RedisSinker::entry_commands(entry, &RedisWriteMethod::Rewrite, 0, 7.0).unwrap();
+        assert_eq!(
+            commands.reset.take().unwrap().args_to_string(),
+            ["DEL", "k"]
+        );
+        for values in [&["0", "1"][..], &["2", "3"], &["4"], &[]] {
+            let mut batch = vec![];
+            commands.fill_batch(&mut batch, 2);
+            assert_eq!(batch.len(), values.len());
+            for (cmd, value) in batch.iter().zip(values) {
+                assert_eq!(cmd.args_to_string(), ["rpush", "k", value]);
+            }
+        }
+    }
+
+    #[test]
+    fn hash_rewrite_applies_field_and_key_deadlines_in_order() {
+        let mut hash = HashObject::new();
+        hash.key = String::from("k").into();
+        hash.value.insert(
+            String::from("f").into(),
+            (
+                String::from("v").into(),
+                Some(String::from("4102444800000").into()),
+            ),
+        );
+        let mut entry = snapshot(RedisObject::Hash(hash));
+        entry.expire_at_ms = Some(4102444801000);
+        let mut fallback =
+            RedisSinker::entry_commands(entry.clone(), &RedisWriteMethod::Rewrite, 0, 7.0).unwrap();
+        assert!(fallback.reset.is_none());
+        let mut batch = vec![];
+        fallback.fill_batch(&mut batch, 3);
+        assert_eq!(batch[0].get_name(), "restore");
+        let mut commands =
+            RedisSinker::entry_commands(entry, &RedisWriteMethod::Rewrite, 0, 7.4).unwrap();
+        assert!(commands.reset.is_some());
+        batch.clear();
+        commands.fill_batch(&mut batch, 4);
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch[0].args_to_string(), ["hset", "k", "f", "v"]);
+        assert_eq!(
+            batch[1].args_to_string(),
+            ["hpexpireat", "k", "4102444800000", "fields", "1", "f"]
+        );
+        assert_eq!(
+            batch[2].args_to_string(),
+            ["PEXPIREAT", "k", "4102444801000"]
+        );
+    }
+
+    #[test]
+    fn expired_rewrite_does_not_delete_the_target() {
+        let mut entry = snapshot(RedisObject::new("list"));
+        entry.expire_at_ms = Some(1);
+        let mut commands =
+            RedisSinker::entry_commands(entry, &RedisWriteMethod::Rewrite, 0, 7.0).unwrap();
+        assert!(commands.reset.is_none());
+        let mut batch = vec![];
+        commands.fill_batch(&mut batch, 2);
+        assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn unsupported_metadata_keeps_the_original_dump() {
+        let mut stream = StreamObject::new();
+        stream.min_rewrite_version = Some(7.0);
+        assert!(EntryRewriter::can_rewrite(
+            &RedisObject::Stream(stream.clone()),
+            7.0
+        ));
+        for value in [
+            RedisObject::new("module"),
+            RedisObject::new("stream"),
+            RedisObject::Stream(stream),
+        ] {
+            let entry = snapshot(value);
+            let mut commands =
+                RedisSinker::entry_commands(entry, &RedisWriteMethod::PreferRewrite, 0, 6.2)
+                    .unwrap();
+            assert!(commands.reset.is_none());
+            let mut batch = vec![];
+            commands.fill_batch(&mut batch, 2);
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0].get_name(), "restore");
+            assert_eq!(batch[0].args[3][1..3], [1, b'v']);
+        }
     }
 }

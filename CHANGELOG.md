@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+#### Redis
+
+- support batched Redis snapshot writes with `method=rewrite` and size-based selection with `method=prefer_rewrite` and `rewrite_threshold_mib`. The default `restore` method always uses `RESTORE`.
+
 #### SQL Server
 
 - support standalone and inline snapshot row checks for SQL Server targets, including optional repair SQL output and source-side sampling for standalone SQL Server snapshot checks
@@ -43,8 +47,6 @@ This release builds on 2.0.26 with fixes and features we believe needed to be de
 ### Added
 
 #### Redis
-
-- support batched command writes for large Redis snapshot keys with the opt-in sinker setting `rewrite_threshold_mib`
 
 - [[587]](https://github.com/apecloud/ape-dts/pull/587), [[593]](https://github.com/apecloud/ape-dts/pull/593) - support TLS connections with CA and hostname verification for command connections, PSYNC replication streams, and automatically discovered Redis Cluster nodes
 - [[564]](https://github.com/apecloud/ape-dts/pull/564) - support RDB stream type 26 (`RDB_TYPE_STREAM_LISTPACKS_4`), including parsing the trailing IDMP section; IDMP deduplication state is not migrated
