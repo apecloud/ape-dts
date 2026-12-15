@@ -175,12 +175,16 @@ MSSQL does not support TLS client certificates.
 
 `[sinker].method` applies to RDB keys in `snapshot`, `snapshot_file` and the snapshot phase of `snapshot_and_cdc`. CDC commands and RDB commands such as `SCRIPT LOAD` pass through unchanged.
 
-- `restore` sends one `RESTORE` per key. When `force_rewrite_threshold_mb` is positive, the sinker switches to `rewrite` for supported keys whose serialized DUMP size reaches or exceeds the threshold. The default is 512 MB (512,000,000 bytes), including the type, encoded value, version and checksum.
+- `restore` sends one `RESTORE` per key. When `force_rewrite_threshold_mb` is positive, the extractor switches to `rewrite` for supported keys whose serialized DUMP size reaches or exceeds the threshold. The default is 512 MB (512,000,000 bytes), including the type, encoded value, version and checksum.
 - `rewrite` rebuilds supported strings, lists, sets, sorted sets, hashes and streams with Redis commands, regardless of size.
 
 Both methods use `RESTORE` for module values and for metadata that the target commands cannot reproduce, including hash field deadlines before Redis 7.4 and streams with deleted messages still pending. The target must accept the serialized format and have any required modules. Recreating stream consumers resets their idle times.
 
-The sinker overwrites strings with `SET`. For collections, it deletes the target key before rebuilding it, including on replay. Each batch contains at most `batch_size` commands. Individual strings and collection elements must fit in a single command. The sinker applies the original key expiration deadline last with `PEXPIREAT`. Readers can see partial values. An interruption can leave a partial key without a TTL until the full entry is replayed. If the source key disappears before the next snapshot, the partial key can remain on the target.
+The extractor queues one item per write command. Record-based rate limits count each command as one record. The sinker preserves the order of commands for each key and batches up to `batch_size` commands. A rewrite overwrites strings with `SET` and starts each collection with one `DEL` before writing its members. For expiring keys, the last command is `PEXPIREAT` with the original absolute timestamp in milliseconds.
+
+The extractor can read ordinary collections in chunks. In `restore` mode it buffers encoded data until it reaches the threshold or the end of the value. Packed blocks, individual members and strings still need to fit in memory. Streams and some other types with metadata require the full value before the extractor can decide whether to rewrite it.
+
+Readers can see partial values during a rewrite. An interruption can leave a partial key without a TTL. Replaying the snapshot rebuilds the key from scratch. If the source key disappears before the next snapshot, the partial key can remain on the target.
 
 ## Redis target cluster mode
 

@@ -31,9 +31,10 @@ use crate::{
     extractor::{
         base_extractor::{BaseExtractor, ExtractState},
         redis::{
-            rdb::{rdb_parser::RdbParser, reader::rdb_reader::RdbReader},
+            rdb::{
+                entry_rewriter::EntryRewriter, rdb_parser::RdbParser, reader::rdb_reader::RdbReader,
+            },
             redis_resp_types::Value,
-            StreamReader,
         },
         resumer::{recovery::Recovery, utils::ResumerUtil},
     },
@@ -42,6 +43,7 @@ use crate::{
 
 pub struct RedisPsyncExtractor {
     pub base_extractor: BaseExtractor,
+    pub rewriter: Option<EntryRewriter>,
     pub extract_state: ExtractState,
     pub conn: RedisClient,
     pub repl_id: String,
@@ -203,7 +205,7 @@ impl RedisPsyncExtractor {
         let repl_port = self.repl_port;
         let repl_offset = self.repl_offset;
 
-        let mut stream_reader: Box<&mut (dyn StreamReader + Send)> = Box::new(&mut self.conn);
+        let stream_reader = &mut self.conn;
         // format: \n\n\n$<length>\r\n<rdb>
         loop {
             let buf = stream_reader.read_bytes(1).await?;
@@ -232,24 +234,8 @@ impl RedisPsyncExtractor {
         }
         let rdb_length = rdb_length_str.parse::<usize>()?;
 
-        let reader = RdbReader {
-            conn: &mut stream_reader,
-            rdb_length,
-            position: 0,
-            copy_raw: false,
-            raw_bytes: Vec::new(),
-        };
-
-        let mut parser = RdbParser {
-            reader,
-            repl_stream_db_id: 0,
-            now_db_id: self.now_db_id,
-            expire_ms: 0,
-            expire_at_ms: None,
-            idle: 0,
-            freq: 0,
-            is_end: false,
-        };
+        let reader = RdbReader::new(stream_reader, rdb_length);
+        let mut parser = RdbParser::new(reader, self.now_db_id, self.rewriter.clone());
 
         let version = parser.load_meta().await?;
         log_info!("source redis version: {:?}", version);
@@ -657,5 +643,102 @@ impl RedisPsyncExtractor {
                 .push_dt_data(extract_state, DtData::Redis { entry }, position)
                 .await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use dt_common::{
+        meta::{dt_queue::DtQueue, redis::redis_write_method::RedisWriteMethod},
+        monitor::{task_monitor::MonitorType, task_monitor_handle::TaskMonitorHandle},
+        time_filter::TimeFilter,
+    };
+
+    use super::*;
+    use crate::extractor::extractor_monitor::ExtractorMonitor;
+
+    #[tokio::test]
+    async fn snapshot_commands_enter_the_queue_individually_before_cdc() {
+        let base = BaseExtractor {
+            buffer: Arc::new(DtQueue::new(1, 0, None, None)),
+            router: None,
+            shut_down: Arc::new(AtomicBool::new(false)),
+        };
+        let mut state = ExtractState {
+            monitor: ExtractorMonitor::new(
+                TaskMonitorHandle::noop(MonitorType::Extractor),
+                String::new(),
+            )
+            .await,
+            data_marker: None,
+            time_filter: TimeFilter::default(),
+        };
+        let mut filter = DtFilter::new(DbType::Redis);
+        filter.add_include(rid!("0")).unwrap();
+        let mut data = vec![0xfc];
+        data.extend_from_slice(&4102444801000i64.to_le_bytes());
+        data.extend_from_slice(&[1, 1, b'k', 2, 1, b'a', 1, b'b', 0xff]);
+        let mut cursor = Cursor::new(data.as_slice());
+        let reader = RdbReader::new(&mut cursor, data.len());
+        let mut parser = RdbParser::new(
+            reader,
+            0,
+            Some(EntryRewriter {
+                method: RedisWriteMethod::Rewrite,
+                force_rewrite_threshold_mb: 0,
+                target_version: 7.0,
+            }),
+        );
+        for expected in [
+            &["DEL", "k"][..],
+            &["rpush", "k", "a"],
+            &["rpush", "k", "b"],
+            &["PEXPIREAT", "k", "4102444801000"],
+        ] {
+            let entry = loop {
+                assert!(!parser.is_end);
+                if let Some(entry) = parser.load_entry().await.unwrap() {
+                    break entry;
+                }
+            };
+            RedisPsyncExtractor::push_to_buf(&base, &mut state, &mut filter, entry, Position::None)
+                .await
+                .unwrap();
+            let item = base.buffer.pop().await.unwrap();
+            assert_eq!(item.position, Position::None);
+            let DtData::Redis { entry } = item.dt_data else {
+                panic!("expected Redis item")
+            };
+            assert_eq!(entry.cmd.args_to_string(), expected);
+            assert_eq!(
+                entry.data_size,
+                entry.key.as_bytes().len() + entry.cmd.get_malloc_size()
+            );
+        }
+        while !parser.is_end {
+            assert!(parser.load_entry().await.unwrap().is_none());
+        }
+        let mut entry = RedisEntry::new();
+        entry.cmd = RedisCmd::from_str_args(&["RPUSH", "k", "c"]);
+        let position = Position::Redis {
+            node_id: Some("node-1".into()),
+            address: Some("host:6379".into()),
+            repl_id: "repl".into(),
+            repl_port: 10008,
+            repl_offset: 42,
+            now_db_id: 0,
+            timestamp: String::new(),
+        };
+        RedisPsyncExtractor::push_to_buf(&base, &mut state, &mut filter, entry, position.clone())
+            .await
+            .unwrap();
+        let item = base.buffer.pop().await.unwrap();
+        assert_eq!(item.position, position);
+        let DtData::Redis { entry } = item.dt_data else {
+            panic!("expected Redis command")
+        };
+        assert_eq!(entry.cmd.args_to_string(), ["RPUSH", "k", "c"]);
     }
 }

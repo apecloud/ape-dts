@@ -23,6 +23,7 @@ use crate::{
         base_extractor::{BaseExtractor, ExtractState},
         extractor_monitor::ExtractorMonitor,
         redis::{
+            rdb::entry_rewriter::EntryRewriter,
             redis_client::RedisClient,
             redis_psync_extractor::{RedisPsyncExtractor, RedisPsyncNode},
         },
@@ -33,6 +34,7 @@ use crate::{
 
 pub struct RedisClusterPsyncExtractor {
     pub base_extractor: BaseExtractor,
+    pub rewriter: Option<EntryRewriter>,
     pub extract_state: ExtractState,
     pub url: String,
     pub connection_auth: ConnectionAuthConfig,
@@ -212,6 +214,7 @@ impl RedisClusterPsyncExtractor {
         let heartbeat_hash_tag = Self::heartbeat_hash_tag(&node);
 
         Ok(RedisPsyncExtractor {
+            rewriter: self.rewriter.clone(),
             conn: RedisClient::new(&node_url, &self.connection_auth).await?,
             progress: self.progress.clone(),
             repl_port: self.repl_port,

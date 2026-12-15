@@ -2,6 +2,7 @@ use anyhow::bail;
 use dt_common::error::DtError;
 use dt_common::meta::redis::redis_object::{HashObject, RedisString};
 
+use super::entry_parser::EntryParser;
 use crate::extractor::redis::rdb::reader::rdb_reader::RdbReader;
 
 pub struct HashParser {}
@@ -10,20 +11,23 @@ impl HashParser {
     pub async fn load_from_buffer(
         reader: &mut RdbReader<'_>,
         key: RedisString,
-        type_byte: u8,
+        parser: &mut EntryParser,
     ) -> anyhow::Result<HashObject> {
         let mut obj = HashObject::new();
         obj.key = key;
 
+        let type_byte = parser.type_byte;
         match type_byte {
-            super::RDB_TYPE_HASH => Self::read_hash(&mut obj, reader).await?,
+            super::RDB_TYPE_HASH => Self::read_hash(&mut obj, reader, parser).await?,
             super::RDB_TYPE_HASH_ZIPMAP => Self::read_hash_zip_map(&mut obj, reader).await?,
             super::RDB_TYPE_HASH_ZIPLIST => Self::read_hash_zip_list(&mut obj, reader).await?,
             super::RDB_TYPE_HASH_LISTPACK => Self::read_hash_list_pack(&mut obj, reader).await?,
             super::RDB_TYPE_HASH_METADATA_PRE_GA => {
-                Self::read_hash_ttl(&mut obj, reader, true).await?
+                Self::read_hash_ttl(&mut obj, reader, parser, true).await?
             }
-            super::RDB_TYPE_HASH_METADATA => Self::read_hash_ttl(&mut obj, reader, false).await?,
+            super::RDB_TYPE_HASH_METADATA => {
+                Self::read_hash_ttl(&mut obj, reader, parser, false).await?
+            }
             super::RDB_TYPE_HASH_LISTPACK_EX_PRE_GA => {
                 Self::read_hash_list_pack_ttl(&mut obj, reader, true).await?
             }
@@ -40,9 +44,12 @@ impl HashParser {
         Ok(obj)
     }
 
-    async fn read_hash(obj: &mut HashObject, reader: &mut RdbReader<'_>) -> anyhow::Result<()> {
-        let size = reader.read_length().await?;
-        for _ in 0..size {
+    async fn read_hash(
+        obj: &mut HashObject,
+        reader: &mut RdbReader<'_>,
+        parser: &mut EntryParser,
+    ) -> anyhow::Result<()> {
+        while parser.take_member(reader) {
             let key = reader.read_string().await?;
             let value = reader.read_string().await?;
             obj.value.insert(key, (value, None));
@@ -88,18 +95,18 @@ impl HashParser {
     async fn read_hash_ttl(
         obj: &mut HashObject,
         reader: &mut RdbReader<'_>,
+        parser: &mut EntryParser,
         is_pre: bool,
     ) -> anyhow::Result<()> {
         // PRE_GA stores absolute deadlines. GA stores nonzero TTLs relative to minExpire.
-        let min_expire = if is_pre { 0 } else { reader.read_u64().await? };
-        let size = reader.read_length().await?;
-        for _ in 0..size {
+        while parser.take_member(reader) {
             let ttl = reader.read_length().await?;
             let expire = match ttl {
                 0 => None,
                 _ if is_pre => Some(ttl),
                 _ => Some(
-                    min_expire
+                    parser
+                        .min_expire
                         .checked_add(ttl - 1)
                         .ok_or_else(|| DtError::redis_rdb("hash field deadline overflow"))?,
                 ),

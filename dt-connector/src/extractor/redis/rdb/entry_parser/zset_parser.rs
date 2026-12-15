@@ -2,6 +2,7 @@ use anyhow::bail;
 use dt_common::error::DtError;
 use dt_common::meta::redis::redis_object::{RedisString, ZSetEntry, ZsetObject};
 
+use super::entry_parser::EntryParser;
 use crate::extractor::redis::rdb::reader::rdb_reader::RdbReader;
 
 pub struct ZsetParser {}
@@ -10,14 +11,15 @@ impl ZsetParser {
     pub async fn load_from_buffer(
         reader: &mut RdbReader<'_>,
         key: RedisString,
-        type_byte: u8,
+        parser: &mut EntryParser,
     ) -> anyhow::Result<ZsetObject> {
         let mut obj = ZsetObject::new();
         obj.key = key;
 
+        let type_byte = parser.type_byte;
         match type_byte {
-            super::RDB_TYPE_ZSET => Self::read_zset(&mut obj, reader, false).await?,
-            super::RDB_TYPE_ZSET_2 => Self::read_zset(&mut obj, reader, true).await?,
+            super::RDB_TYPE_ZSET => Self::read_zset(&mut obj, reader, parser, false).await?,
+            super::RDB_TYPE_ZSET_2 => Self::read_zset(&mut obj, reader, parser, true).await?,
             super::RDB_TYPE_ZSET_ZIPLIST => Self::read_zset_zip_list(&mut obj, reader).await?,
             super::RDB_TYPE_ZSET_LISTPACK => Self::read_zset_list_pack(&mut obj, reader).await?,
             _ => {
@@ -33,10 +35,10 @@ impl ZsetParser {
     async fn read_zset(
         obj: &mut ZsetObject,
         reader: &mut RdbReader<'_>,
+        parser: &mut EntryParser,
         is_zset_2: bool,
     ) -> anyhow::Result<()> {
-        let size = reader.read_length().await?;
-        for _ in 0..size {
+        while parser.take_member(reader) {
             let member = reader.read_string().await?;
             let score = if is_zset_2 {
                 reader.read_double().await?.to_string()

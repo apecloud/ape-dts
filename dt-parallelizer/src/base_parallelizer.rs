@@ -13,7 +13,7 @@ use dt_common::{
     meta::{
         dcl_meta::dcl_data::DclData,
         ddl_meta::ddl_data::DdlData,
-        dt_data::DtItem,
+        dt_data::{DtData, DtItem},
         dt_queue::{DtQueue, DtQueuePopError},
         row_data::RowData,
     },
@@ -59,6 +59,7 @@ impl BaseParallelizer {
         let mut data = Vec::new();
         let mut record_size_counter = Counter::new(0, 0);
         let rate_limited = self.has_sink_rate_limit();
+        let available = buffer.len() + self.popped_data.len();
 
         // ddls and dmls should be drained separately
         while let Some(item) = self.pop(buffer, &mut record_size_counter).await? {
@@ -74,7 +75,13 @@ impl BaseParallelizer {
                 self.popped_data.push_front(item);
                 break;
             }
+            // A single Redis snapshot key can keep refilling the queue while we drain.
+            let end_batch = data.len() + 1 >= available
+                && matches!(&item.dt_data, DtData::Redis { entry } if entry.is_base);
             data.push(item);
+            if end_batch {
+                break;
+            }
         }
 
         self.update_monitor(&record_size_counter).await;

@@ -1,9 +1,9 @@
-use anyhow::{bail, Context};
+use anyhow::bail;
 use dt_common::error::DtError;
-use dt_common::log_info;
 use dt_common::meta::redis::{
     redis_entry::RedisEntry,
     redis_object::{RedisCmd, RedisObject, RedisString},
+    redis_write_method::RedisWriteMethod,
 };
 
 const CRC64_TABLE: [u64; 256] = [
@@ -265,67 +265,43 @@ const CRC64_TABLE: [u64; 256] = [
     0x29b7d047efec8728,
 ];
 
-pub struct EntryRewriter {}
+// Type byte, version and checksum.
+const DUMP_OVERHEAD: usize = 1 + 2 + 8;
 
-pub(super) struct EntryCommands {
-    pub reset: Option<RedisCmd>,
-    commands: Box<dyn Iterator<Item = RedisCmd> + Send>,
-}
-
-impl EntryCommands {
-    pub fn single(cmd: RedisCmd) -> Self {
-        Self {
-            reset: None,
-            commands: Box::new(std::iter::once(cmd)),
-        }
-    }
-
-    pub fn fill_batch(&mut self, pending: &mut Vec<RedisCmd>, limit: usize) {
-        pending.extend(self.commands.by_ref().take(limit - pending.len()));
-    }
+#[derive(Clone)]
+pub struct EntryRewriter {
+    pub method: RedisWriteMethod,
+    pub force_rewrite_threshold_mb: u64,
+    pub target_version: f32,
 }
 
 impl EntryRewriter {
-    pub fn can_rewrite(value: &RedisObject, target_version: f32) -> bool {
+    pub(super) fn rewrite_threshold(&self) -> usize {
+        match self.method {
+            RedisWriteMethod::Rewrite => 0,
+            RedisWriteMethod::Restore if self.force_rewrite_threshold_mb == 0 => usize::MAX,
+            RedisWriteMethod::Restore => {
+                usize::try_from(self.force_rewrite_threshold_mb.saturating_mul(1_000_000))
+                    .unwrap_or(usize::MAX)
+                    .saturating_sub(DUMP_OVERHEAD)
+            }
+        }
+    }
+
+    pub(super) fn can_rewrite(&self, value: &RedisObject) -> bool {
         match value {
             RedisObject::Module(_) | RedisObject::Unknown => false,
             RedisObject::Stream(stream) => stream
                 .min_rewrite_version
-                .is_some_and(|min| target_version >= min),
+                .is_some_and(|min| self.target_version >= min),
             RedisObject::Hash(hash) => {
-                target_version >= 7.4 || hash.value.values().all(|(_, ttl)| ttl.is_none())
+                self.target_version >= 7.4 || hash.value.values().all(|(_, ttl)| ttl.is_none())
             }
             _ => true,
         }
     }
 
-    pub(super) fn rewrite(entry: RedisEntry) -> anyhow::Result<EntryCommands> {
-        if entry
-            .expire_at_ms
-            .is_some_and(|at| at <= chrono::Utc::now().timestamp_millis())
-        {
-            return Ok(EntryCommands {
-                reset: None,
-                commands: Box::new(std::iter::empty()),
-            });
-        }
-
-        let expire = Self::rewrite_expire(&entry);
-        // SET overwrites a string. Replaying collection commands requires a clean key.
-        let reset = (!matches!(entry.value, RedisObject::String(_))).then(|| {
-            let mut cmd = RedisCmd::from_str_args(&["DEL"]);
-            cmd.add_arg(entry.key.bytes);
-            cmd
-        });
-        let commands = Self::rewrite_object(entry.value)?;
-        Ok(EntryCommands {
-            reset,
-            commands: Box::new(commands.chain(expire)),
-        })
-    }
-
-    /// Consume the decoded object so only commands in the current batch own payloads.
-    fn rewrite_object(
+    pub(super) fn rewrite(
         value: RedisObject,
     ) -> anyhow::Result<Box<dyn Iterator<Item = RedisCmd> + Send>> {
         fn command(
@@ -384,69 +360,28 @@ impl EntryRewriter {
         })
     }
 
-    pub(super) fn restore(entry: RedisEntry, target_version: f32) -> anyhow::Result<EntryCommands> {
-        if entry.raw_bytes.is_empty() {
+    pub(super) fn restore(&self, entry: &RedisEntry, raw: Vec<u8>) -> anyhow::Result<RedisCmd> {
+        if raw.is_empty() {
             bail!(DtError::RedisCmdError(
                 "RESTORE requires an encoded Redis value".to_string()
             ));
         }
-        // Release the decoded value before allocating the DUMP payload.
-        drop(entry.value);
-        let value = Self::create_value_dump(entry.value_type_byte, &entry.raw_bytes);
+        let value = Self::create_value_dump(entry.value_type_byte, raw);
         let mut cmd = RedisCmd::new();
         cmd.add_str_arg("restore");
-        cmd.add_arg(entry.key.bytes);
+        cmd.add_redis_arg(&entry.key);
         cmd.add_str_arg("0");
         cmd.restore_expire_at_ms = entry.expire_at_ms;
         cmd.add_arg(value);
-        if target_version >= 3.0 {
+        if self.target_version >= 3.0 {
             cmd.add_str_arg("replace");
         }
-        Ok(EntryCommands::single(cmd))
+        Ok(cmd)
     }
 
-    /// Resolve only RDB RESTORE deadlines; incrementally replicated commands stay unchanged.
-    pub fn prepare_restore_ttl(cmd: &mut RedisCmd, now_ms: i64) -> anyhow::Result<bool> {
-        let Some(deadline) = cmd.restore_expire_at_ms else {
-            return Ok(true);
-        };
-        let remaining = deadline.saturating_sub(now_ms);
-        if remaining <= 0 {
-            let key = cmd
-                .args
-                .get(1)
-                .context("Redis RESTORE command has no key")?;
-            log_info!(
-                "skip expired Redis RESTORE: key_hex={}, expire_at_ms={}, now_ms={}",
-                hex::encode(key),
-                deadline,
-                now_ms
-            );
-            return Ok(false);
-        }
-        *cmd.args
-            .get_mut(2)
-            .context("Redis RESTORE command has no TTL")? = remaining.to_string().into_bytes();
-        Ok(true)
-    }
-
-    fn rewrite_expire(entry: &RedisEntry) -> Option<RedisCmd> {
-        let deadline = entry.expire_at_ms?;
-        let mut cmd = RedisCmd::from_str_args(&["PEXPIREAT"]);
-        cmd.add_redis_arg(&entry.key);
-        cmd.add_str_arg(&deadline.to_string());
-        Some(cmd)
-    }
-
-    pub(super) fn dump_size(val: &[u8]) -> usize {
-        // A type byte, the encoded value, a two-byte version and an eight-byte CRC.
-        val.len() + 11
-    }
-
-    fn create_value_dump(type_byte: u8, val: &[u8]) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(Self::dump_size(val));
-        buf.push(type_byte);
-        buf.extend_from_slice(val);
+    fn create_value_dump(type_byte: u8, mut buf: Vec<u8>) -> Vec<u8> {
+        buf.reserve_exact(DUMP_OVERHEAD);
+        buf.insert(0, type_byte);
         buf.extend_from_slice(&6u16.to_le_bytes());
         let sum64 = Self::calc_crc64(&buf);
         buf.extend_from_slice(&sum64.to_le_bytes());

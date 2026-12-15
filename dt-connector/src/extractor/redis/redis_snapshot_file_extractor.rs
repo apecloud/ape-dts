@@ -7,6 +7,7 @@ use tokio::{fs::metadata, fs::File, io::AsyncReadExt};
 
 use super::StreamReader;
 use crate::extractor::base_extractor::{BaseExtractor, ExtractState};
+use crate::extractor::redis::rdb::entry_rewriter::EntryRewriter;
 use crate::extractor::redis::rdb::rdb_parser::RdbParser;
 use crate::extractor::redis::rdb::reader::rdb_reader::RdbReader;
 use crate::extractor::redis::redis_psync_extractor::RedisPsyncExtractor;
@@ -16,6 +17,7 @@ pub struct RedisSnapshotFileExtractor {
     pub file_path: String,
     pub filter: DtFilter,
     pub base_extractor: BaseExtractor,
+    pub rewriter: Option<EntryRewriter>,
     pub extract_state: ExtractState,
 }
 
@@ -33,26 +35,8 @@ impl Extractor for RedisSnapshotFileExtractor {
             .await
             .context("failed to read the configured Redis snapshot file")?;
         let mut file_reader = RdbFileReader { file };
-        let mut stream_reader: Box<&mut (dyn StreamReader + Send)> = Box::new(&mut file_reader);
-
-        let reader = RdbReader {
-            conn: &mut stream_reader,
-            rdb_length: metadata.len() as usize,
-            position: 0,
-            copy_raw: false,
-            raw_bytes: Vec::new(),
-        };
-
-        let mut parser = RdbParser {
-            reader,
-            repl_stream_db_id: 0,
-            now_db_id: 0,
-            expire_ms: 0,
-            expire_at_ms: None,
-            idle: 0,
-            freq: 0,
-            is_end: false,
-        };
+        let reader = RdbReader::new(&mut file_reader, metadata.len() as usize);
+        let mut parser = RdbParser::new(reader, 0, self.rewriter.clone());
 
         let version = parser.load_meta().await?;
         log_info!("source redis version: {:?}", version);

@@ -193,6 +193,7 @@ impl Prechecker for RedisPrechecker {
         };
 
         let mut psyncer = RedisPsyncExtractor {
+            rewriter: None,
             conn: RedisClient::new(&psync_url, &self.fetcher.connection_auth).await?,
             repl_id: String::new(),
             repl_offset: 0,

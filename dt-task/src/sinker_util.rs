@@ -11,10 +11,7 @@ use dt_common::{
         mysql::mysql_meta_manager::MysqlMetaManager,
         pg::pg_meta_manager::PgMetaManager,
         rdb_meta_manager::RdbMetaManager,
-        redis::{
-            command::key_parser::KeyParser, redis_statistic_type::RedisStatisticType,
-            redis_write_method::RedisWriteMethod,
-        },
+        redis::{command::key_parser::KeyParser, redis_statistic_type::RedisStatisticType},
     },
     monitor::{sinker_worker_metrics::SinkerWorkerMetrics, task_monitor_handle::TaskMonitorHandle},
     resource::ResourceKind,
@@ -406,8 +403,6 @@ impl SinkerUtil {
                 url,
                 connection_auth,
                 batch_size,
-                method,
-                force_rewrite_threshold_mb,
                 is_cluster,
                 ..
             } => {
@@ -417,8 +412,6 @@ impl SinkerUtil {
                     .await
                     .context("failed to create Redis sinker connection")?;
                 let is_cluster = RedisUtil::is_redis_cluster(&mut conn, is_cluster);
-                let version = RedisUtil::get_redis_version(&mut conn)?;
-                let method = RedisWriteMethod::from_str(&method)?;
                 let router = config.build_router()?;
                 if let Some(router) = &router {
                     if let Some(databases) = router.resource_routers().get(&ResourceKind::Database)
@@ -453,9 +446,7 @@ impl SinkerUtil {
                             conn,
                             batch_size,
                             now_db_id: -1,
-                            version,
-                            method: method.clone(),
-                            force_rewrite_threshold_mb,
+                            skipped_keys: Default::default(),
                             meta_manager: meta_manager.clone(),
                             base_sinker: BaseSinker::new(monitor.clone(), monitor_interval),
                             data_marker: data_marker.clone(),
@@ -472,9 +463,7 @@ impl SinkerUtil {
                             conn,
                             batch_size,
                             now_db_id: -1,
-                            version,
-                            method: method.clone(),
-                            force_rewrite_threshold_mb,
+                            skipped_keys: Default::default(),
                             meta_manager: meta_manager.clone(),
                             base_sinker: BaseSinker::new(monitor.clone(), monitor_interval),
                             data_marker: data_marker.clone(),

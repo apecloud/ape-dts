@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 
 use dt_common::{
-    config::{config_enums::ParallelType, task_config::TaskConfig},
+    config::{
+        config_enums::{DbType, ExtractType, ParallelType, SinkType},
+        task_config::TaskConfig,
+    },
     error::{DtError, DtOptionExt},
     meta::redis::command::key_parser::KeyParser,
     monitor::task_monitor_handle::TaskMonitorHandle,
@@ -25,7 +28,19 @@ impl ParallelizerUtil {
         monitor: TaskMonitorHandle,
     ) -> anyhow::Result<Box<dyn Parallelizer + Send + Sync>> {
         let parallel_size = config.parallelizer.parallel_size();
-        let parallel_type = config.parallelizer.parallel_type();
+        let mut parallel_type = config.parallelizer.parallel_type();
+        // A generic snapshot partition can split one Redis key across workers.
+        if matches!(parallel_type, ParallelType::Snapshot)
+            && config.extractor_basic.db_type == DbType::Redis
+            && matches!(
+                config.extractor_basic.extract_type,
+                ExtractType::Snapshot | ExtractType::SnapshotFile | ExtractType::SnapshotAndCdc
+            )
+            && config.sinker_basic.db_type == DbType::Redis
+            && matches!(config.sinker_basic.sink_type, SinkType::Write)
+        {
+            parallel_type = ParallelType::Redis;
+        }
         let sink_rate = (!matches!(parallel_type, ParallelType::RdbPartition))
             .then_some(&config.sinker_basic.rate_limiter);
         let base_parallelizer = BaseParallelizer::new(monitor, sink_rate);

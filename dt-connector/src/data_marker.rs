@@ -84,7 +84,7 @@ impl DataMarker {
     }
 
     pub fn is_redis_marker_info(&self, entry: &RedisEntry) -> bool {
-        let entry_key = if entry.is_raw() {
+        let entry_key = if entry.is_base {
             entry.key.to_string()
         } else {
             entry.cmd.get_str_arg(1)
