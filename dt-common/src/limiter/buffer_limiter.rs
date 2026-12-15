@@ -62,7 +62,7 @@ impl BufferLimiter {
         for limiter in &self.limiters {
             match limiter.get_unit_type().await {
                 UnitType::Bytes => {
-                    let size = dt_item.dt_data.get_data_size() as u32;
+                    let size = u32::try_from(dt_item.get_data_size()).unwrap_or(u32::MAX);
                     limiter.acquire(size).await?;
                 }
                 UnitType::Records => {
@@ -77,7 +77,7 @@ impl BufferLimiter {
         for limiter in &self.limiters {
             match limiter.get_unit_type().await {
                 UnitType::Bytes => {
-                    let size = dt_item.dt_data.get_data_size() as u32;
+                    let size = u32::try_from(dt_item.get_data_size()).unwrap_or(u32::MAX);
                     limiter.release(size).await;
                 }
                 UnitType::Records => {
@@ -99,6 +99,8 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    #[cfg(target_pointer_width = "64")]
+    use futures::FutureExt;
     use tokio::sync::Barrier;
 
     use super::BufferLimiter;
@@ -511,5 +513,21 @@ mod tests {
             1,
             "second item should have completed after release"
         );
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[tokio::test]
+    async fn large_item_size_does_not_wrap_to_zero() {
+        let (_, capacity) = build_configs(0, 0, 0, 1);
+        let limiter = BufferLimiter::from_config(None, Some(&capacity)).unwrap();
+        let item = bytes_item(u32::MAX as usize + 1);
+        limiter.acquire(&item).now_or_never().unwrap().unwrap();
+        assert!(limiter.acquire(&bytes_item(1)).now_or_never().is_none());
+        limiter.release(&item).await;
+        limiter
+            .acquire(&bytes_item(1))
+            .now_or_never()
+            .unwrap()
+            .unwrap();
     }
 }
