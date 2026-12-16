@@ -182,9 +182,9 @@ Both methods use `RESTORE` for module values and for metadata that the target co
 
 The extractor queues one item per write command. Record-based rate limits count each command as one record. The sinker preserves the order of commands for each key and batches up to `batch_size` commands. A rewrite overwrites strings with `SET` and starts each collection with one `DEL` before writing its members. For expiring keys, the last command is `PEXPIREAT` with the original absolute timestamp in milliseconds.
 
-The extractor parses each key completely before queuing its first command. Memory must accommodate the decoded object and any encoded bytes still needed for a possible `RESTORE`. Once a rewrite is certain, the extractor releases the encoded bytes and emits commands one at a time. The queue's byte limit excludes objects being parsed. Each shard being read in parallel can hold a large key at the same time.
+When rewriting lists, sets, sorted sets and ordinary hashes, the extractor reads members and emits commands on demand. Packed or compressed nodes still require memory for the current block. With automatic rewriting under `restore`, the extractor retains both the encoded bytes and decoded members until it reaches the threshold. Once it can rewrite the key, it releases the encoded bytes and emits commands for the buffered members before reading more. Streams and hashes that may require `RESTORE` because of field expiration still require a full parse. The queue's byte limit excludes each shard's parser buffers.
 
-Readers can see partial values during a rewrite. An interruption can leave a partial key without a TTL. Replaying the snapshot rebuilds the key from scratch. If the source key disappears before the next snapshot, the partial key can remain on the target.
+Readers can see partial values during a rewrite. If a later member fails to parse, the task reports the error and earlier commands may already have taken effect. A parsing failure or interruption can leave a partial key without a TTL. Replaying the snapshot rebuilds the key from scratch. If the source key disappears before the next snapshot, the partial key can remain on the target.
 
 ## Redis target cluster mode
 

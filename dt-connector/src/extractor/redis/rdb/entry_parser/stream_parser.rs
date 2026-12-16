@@ -7,7 +7,12 @@ use dt_common::{
     meta::redis::redis_object::{RedisCmd, RedisString, StreamObject},
 };
 
-use crate::extractor::redis::rdb::reader::rdb_reader::RdbReader;
+use crate::extractor::redis::rdb::{
+    rdb_types::{
+        RDB_TYPE_STREAM_LISTPACKS_2, RDB_TYPE_STREAM_LISTPACKS_3, RDB_TYPE_STREAM_LISTPACKS_4,
+    },
+    reader::RdbReader,
+};
 
 pub struct StreamParser {}
 
@@ -118,7 +123,7 @@ impl StreamParser {
         // Load total number of items inside the stream.
         let length = reader.read_length().await?;
         let mut min_version: f32 = 5.0;
-        let mut can_rewrite = type_byte < super::RDB_TYPE_STREAM_LISTPACKS_4;
+        let mut can_rewrite = type_byte < RDB_TYPE_STREAM_LISTPACKS_4;
         let live_entries = obj.cmds.len();
         if length != live_entries as u64 {
             bail!(DtError::redis_rdb(
@@ -152,7 +157,7 @@ impl StreamParser {
         cmd.add_redis_arg(&master_key);
         cmd.add_str_arg(&last_id);
 
-        if type_byte >= super::RDB_TYPE_STREAM_LISTPACKS_2 {
+        if type_byte >= RDB_TYPE_STREAM_LISTPACKS_2 {
             // Load the first entry ID.
             let _ = reader.read_length().await?; // first_ms
             let _ = reader.read_length().await?; // first_seq
@@ -193,7 +198,7 @@ impl StreamParser {
             cmd.add_redis_arg(&master_key);
             cmd.add_redis_arg(&group_name);
             cmd.add_str_arg(&last_id);
-            if type_byte >= super::RDB_TYPE_STREAM_LISTPACKS_2 {
+            if type_byte >= RDB_TYPE_STREAM_LISTPACKS_2 {
                 min_version = 7.0;
                 // Redis encodes an unknown entries-read counter as -1.
                 let entries_read = reader.read_length().await? as i64;
@@ -231,7 +236,7 @@ impl StreamParser {
                 /* Load lastSeenTime */
                 let _ = reader.read_u64().await?;
 
-                if type_byte >= super::RDB_TYPE_STREAM_LISTPACKS_3 {
+                if type_byte >= RDB_TYPE_STREAM_LISTPACKS_3 {
                     // consumer->active_time = rdbLoadMillisecondTime(rdb,RDB_VERSION);
                     reader.read_u64().await?;
                 }
@@ -280,7 +285,7 @@ impl StreamParser {
 
         // 3. IDMP (Idempotent Message Producer) config and entries.
         // refer: https://github.com/redis/redis/blob/unstable/src/rdb.c, rdbLoadStreamIdmpEntries
-        if type_byte >= super::RDB_TYPE_STREAM_LISTPACKS_4 {
+        if type_byte >= RDB_TYPE_STREAM_LISTPACKS_4 {
             let _ = reader.read_length().await?; // idmp_duration
             let _ = reader.read_length().await?; // idmp_max_entries
 

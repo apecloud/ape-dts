@@ -31,9 +31,7 @@ use crate::{
     extractor::{
         base_extractor::{BaseExtractor, ExtractState},
         redis::{
-            rdb::{
-                entry_rewriter::EntryRewriter, rdb_parser::RdbParser, reader::rdb_reader::RdbReader,
-            },
+            rdb::{entry_rewriter::EntryRewriter, rdb_parser::RdbParser, reader::RdbReader},
             redis_resp_types::Value,
         },
         resumer::{recovery::Recovery, utils::ResumerUtil},

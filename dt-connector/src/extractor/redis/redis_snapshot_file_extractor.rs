@@ -9,7 +9,7 @@ use super::StreamReader;
 use crate::extractor::base_extractor::{BaseExtractor, ExtractState};
 use crate::extractor::redis::rdb::entry_rewriter::EntryRewriter;
 use crate::extractor::redis::rdb::rdb_parser::RdbParser;
-use crate::extractor::redis::rdb::reader::rdb_reader::RdbReader;
+use crate::extractor::redis::rdb::reader::RdbReader;
 use crate::extractor::redis::redis_psync_extractor::RedisPsyncExtractor;
 use crate::Extractor;
 
