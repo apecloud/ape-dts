@@ -6,6 +6,8 @@ use dt_common::meta::redis::{
     redis_write_method::RedisWriteMethod,
 };
 
+use super::entry_parser;
+
 const CRC64_TABLE: [u64; 256] = [
     0x0000000000000000,
     0x7ad870c830358979,
@@ -268,27 +270,58 @@ const CRC64_TABLE: [u64; 256] = [
 // Type byte, version and checksum.
 const DUMP_OVERHEAD: usize = 1 + 2 + 8;
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct EntryRewriter {
-    pub method: RedisWriteMethod,
-    pub force_rewrite_threshold_mb: u64,
-    pub target_version: f32,
+    threshold: usize,
+    target_version: f32,
 }
 
 impl EntryRewriter {
-    pub(super) fn rewrite_threshold(&self) -> usize {
-        match self.method {
+    pub fn new(
+        method: RedisWriteMethod,
+        force_rewrite_threshold_mb: u64,
+        target_version: f32,
+    ) -> Self {
+        let threshold = match method {
             RedisWriteMethod::Rewrite => 0,
-            RedisWriteMethod::Restore if self.force_rewrite_threshold_mb == 0 => usize::MAX,
+            RedisWriteMethod::Restore if force_rewrite_threshold_mb == 0 => usize::MAX,
             RedisWriteMethod::Restore => {
-                usize::try_from(self.force_rewrite_threshold_mb.saturating_mul(1_000_000))
+                usize::try_from(force_rewrite_threshold_mb.saturating_mul(1_000_000))
                     .unwrap_or(usize::MAX)
                     .saturating_sub(DUMP_OVERHEAD)
             }
+        };
+        Self {
+            threshold,
+            target_version,
         }
     }
 
-    pub(super) fn can_rewrite(&self, value: &RedisObject) -> bool {
+    // Keep the full encoding when metadata can require RESTORE even above the threshold.
+    pub(super) fn raw_limit(&self, type_byte: u8) -> usize {
+        match type_byte {
+            entry_parser::RDB_TYPE_MODULE
+            | entry_parser::RDB_TYPE_MODULE_2
+            | entry_parser::RDB_TYPE_STREAM_LISTPACKS
+            | entry_parser::RDB_TYPE_STREAM_LISTPACKS_2
+            | entry_parser::RDB_TYPE_STREAM_LISTPACKS_3
+            | entry_parser::RDB_TYPE_STREAM_LISTPACKS_4 => usize::MAX,
+            entry_parser::RDB_TYPE_HASH_METADATA
+            | entry_parser::RDB_TYPE_HASH_METADATA_PRE_GA
+            | entry_parser::RDB_TYPE_HASH_LISTPACK_EX
+            | entry_parser::RDB_TYPE_HASH_LISTPACK_EX_PRE_GA
+                if self.target_version < 7.4 =>
+            {
+                usize::MAX
+            }
+            _ => self.threshold,
+        }
+    }
+
+    pub(super) fn should_rewrite(&self, value: &RedisObject, encoded_size: usize) -> bool {
+        if encoded_size < self.threshold {
+            return false;
+        }
         match value {
             RedisObject::Module(_) | RedisObject::Unknown => false,
             RedisObject::Stream(stream) => stream
@@ -301,9 +334,72 @@ impl EntryRewriter {
         }
     }
 
-    pub(super) fn rewrite(
-        value: RedisObject,
-    ) -> anyhow::Result<Box<dyn Iterator<Item = RedisCmd> + Send>> {
+    pub(super) fn restore(&self, entry: &mut RedisEntry, raw: Vec<u8>) -> anyhow::Result<()> {
+        if raw.is_empty() {
+            bail!(DtError::RedisCmdError(
+                "RESTORE requires an encoded Redis value".to_string()
+            ));
+        }
+        let value = Self::create_value_dump(entry.value_type_byte, raw);
+        let mut cmd = RedisCmd::new();
+        cmd.add_str_arg("restore");
+        cmd.add_redis_arg(&entry.key);
+        cmd.add_str_arg("0");
+        cmd.restore_expire_at_ms = entry.expire_at_ms.take();
+        cmd.add_arg(value);
+        if self.target_version >= 3.0 {
+            cmd.add_str_arg("replace");
+        }
+        entry.cmd = cmd;
+        Ok(())
+    }
+
+    fn create_value_dump(type_byte: u8, mut buf: Vec<u8>) -> Vec<u8> {
+        buf.reserve_exact(DUMP_OVERHEAD);
+        buf.insert(0, type_byte);
+        buf.extend_from_slice(&6u16.to_le_bytes());
+        let sum64 = Self::calc_crc64(&buf);
+        buf.extend_from_slice(&sum64.to_le_bytes());
+        buf
+    }
+
+    fn calc_crc64(p: &[u8]) -> u64 {
+        let mut crc: u64 = 0;
+        for b in p {
+            let inx = (crc as u8) ^ *b;
+            crc = CRC64_TABLE[inx as usize] ^ (crc >> 8);
+        }
+        crc
+    }
+}
+
+pub(super) struct PendingRewrite {
+    db_id: i64,
+    key: RedisString,
+    expire_at_ms: Option<i64>,
+    value_type_byte: u8,
+    commands: Box<dyn Iterator<Item = RedisCmd> + Send>,
+}
+
+impl PendingRewrite {
+    pub(super) fn new(entry: RedisEntry, value: RedisObject) -> anyhow::Result<Self> {
+        let reset = !matches!(value, RedisObject::String(_));
+        let mut commands = Self::commands(value)?;
+        if reset {
+            let mut del = RedisCmd::from_str_args(&["DEL"]);
+            del.add_redis_arg(&entry.key);
+            commands = Box::new(std::iter::once(del).chain(commands));
+        }
+        Ok(Self {
+            db_id: entry.db_id,
+            key: entry.key,
+            expire_at_ms: entry.expire_at_ms,
+            value_type_byte: entry.value_type_byte,
+            commands,
+        })
+    }
+
+    fn commands(value: RedisObject) -> anyhow::Result<Box<dyn Iterator<Item = RedisCmd> + Send>> {
         fn command(
             name: &str,
             key: &RedisString,
@@ -359,41 +455,27 @@ impl EntryRewriter {
             )),
         })
     }
+}
 
-    pub(super) fn restore(&self, entry: &RedisEntry, raw: Vec<u8>) -> anyhow::Result<RedisCmd> {
-        if raw.is_empty() {
-            bail!(DtError::RedisCmdError(
-                "RESTORE requires an encoded Redis value".to_string()
-            ));
-        }
-        let value = Self::create_value_dump(entry.value_type_byte, raw);
-        let mut cmd = RedisCmd::new();
-        cmd.add_str_arg("restore");
-        cmd.add_redis_arg(&entry.key);
-        cmd.add_str_arg("0");
-        cmd.restore_expire_at_ms = entry.expire_at_ms;
-        cmd.add_arg(value);
-        if self.target_version >= 3.0 {
-            cmd.add_str_arg("replace");
-        }
-        Ok(cmd)
-    }
+impl Iterator for PendingRewrite {
+    type Item = RedisEntry;
 
-    fn create_value_dump(type_byte: u8, mut buf: Vec<u8>) -> Vec<u8> {
-        buf.reserve_exact(DUMP_OVERHEAD);
-        buf.insert(0, type_byte);
-        buf.extend_from_slice(&6u16.to_le_bytes());
-        let sum64 = Self::calc_crc64(&buf);
-        buf.extend_from_slice(&sum64.to_le_bytes());
-        buf
-    }
-
-    fn calc_crc64(p: &[u8]) -> u64 {
-        let mut crc: u64 = 0;
-        for b in p {
-            let inx = (crc as u8) ^ *b;
-            crc = CRC64_TABLE[inx as usize] ^ (crc >> 8);
+    fn next(&mut self) -> Option<RedisEntry> {
+        let mut entry = RedisEntry::new();
+        entry.is_base = true;
+        entry.db_id = self.db_id;
+        entry.value_type_byte = self.value_type_byte;
+        entry.expire_at_ms = self.expire_at_ms;
+        if let Some(cmd) = self.commands.next() {
+            entry.key = self.key.clone();
+            entry.cmd = cmd;
+        } else {
+            let deadline = self.expire_at_ms.take()?;
+            entry.key = std::mem::replace(&mut self.key, RedisString::new());
+            entry.cmd = RedisCmd::from_str_args(&["PEXPIREAT"]);
+            entry.cmd.add_redis_arg(&entry.key);
+            entry.cmd.add_str_arg(&deadline.to_string());
         }
-        crc
+        Some(entry)
     }
 }

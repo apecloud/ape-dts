@@ -18,7 +18,8 @@ pub struct RedisEntry {
     pub key: RedisString,
     pub value: RedisObject,
     pub value_type_byte: u8,
-    pub raw_bytes: Vec<u8>,
+    // Encoded value length for RDB statistics, independent of the decoded queue payload.
+    pub rdb_value_size: Option<usize>,
 
     pub cmd: RedisCmd,
     pub data_size: usize,
@@ -38,8 +39,8 @@ impl RedisEntry {
             expire_at_ms: None,
             key: RedisString::new(),
             value: RedisObject::Unknown,
-            raw_bytes: Vec::new(),
             value_type_byte: 0,
+            rdb_value_size: None,
 
             cmd: RedisCmd::new(),
             data_size: 0,
@@ -48,15 +49,9 @@ impl RedisEntry {
         }
     }
 
-    pub fn is_raw(&self) -> bool {
-        self.is_base && !self.raw_bytes.is_empty()
-    }
-
     pub fn get_data_malloc_size(&self) -> usize {
         if self.data_size > 0 {
             self.data_size
-        } else if self.is_raw() {
-            self.raw_bytes.len()
         } else {
             self.key.bytes.len() + self.value.get_malloc_size() + self.cmd.get_malloc_size()
         }

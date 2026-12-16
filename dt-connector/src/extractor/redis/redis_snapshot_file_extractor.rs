@@ -36,31 +36,25 @@ impl Extractor for RedisSnapshotFileExtractor {
             .context("failed to read the configured Redis snapshot file")?;
         let mut file_reader = RdbFileReader { file };
         let reader = RdbReader::new(&mut file_reader, metadata.len() as usize);
-        let mut parser = RdbParser::new(reader, 0, self.rewriter.clone());
+        let mut parser = RdbParser::new(reader, 0, self.rewriter);
 
         let version = parser.load_meta().await?;
         log_info!("source redis version: {:?}", version);
 
-        loop {
-            if let Some(entry) = parser.load_entry().await? {
-                RedisPsyncExtractor::push_to_buf(
-                    &self.base_extractor,
-                    &mut self.extract_state,
-                    &mut self.filter,
-                    entry,
-                    Position::None,
-                )
-                .await?;
-            }
-
-            if parser.is_end {
-                log_info!(
-                    "end extracting data from rdb, all count: {}",
-                    self.extract_state.monitor.counters.pushed_record_count
-                );
-                break;
-            }
+        while let Some(entry) = parser.load_entry().await? {
+            RedisPsyncExtractor::push_to_buf(
+                &self.base_extractor,
+                &mut self.extract_state,
+                &mut self.filter,
+                entry,
+                Position::None,
+            )
+            .await?;
         }
+        log_info!(
+            "end extracting data from rdb, all count: {}",
+            self.extract_state.monitor.counters.pushed_record_count
+        );
         self.base_extractor
             .wait_task_finish(&mut self.extract_state)
             .await

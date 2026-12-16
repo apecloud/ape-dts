@@ -182,7 +182,7 @@ Both methods use `RESTORE` for module values and for metadata that the target co
 
 The extractor queues one item per write command. Record-based rate limits count each command as one record. The sinker preserves the order of commands for each key and batches up to `batch_size` commands. A rewrite overwrites strings with `SET` and starts each collection with one `DEL` before writing its members. For expiring keys, the last command is `PEXPIREAT` with the original absolute timestamp in milliseconds.
 
-The extractor can read ordinary collections in chunks. In `restore` mode it buffers encoded data until it reaches the threshold or the end of the value. Packed blocks, individual members and strings still need to fit in memory. Streams and some other types with metadata require the full value before the extractor can decide whether to rewrite it.
+The extractor parses each key completely before queuing its first command. Memory must accommodate the decoded object and any encoded bytes still needed for a possible `RESTORE`. Once a rewrite is certain, the extractor releases the encoded bytes and emits commands one at a time. The queue's byte limit excludes objects being parsed. Each shard being read in parallel can hold a large key at the same time.
 
 Readers can see partial values during a rewrite. An interruption can leave a partial key without a TTL. Replaying the snapshot rebuilds the key from scratch. If the source key disappears before the next snapshot, the partial key can remain on the target.
 

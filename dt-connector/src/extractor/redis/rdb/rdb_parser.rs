@@ -1,13 +1,11 @@
 use anyhow::{bail, Context};
-use dt_common::meta::redis::{
-    redis_entry::RedisEntry,
-    redis_object::{RedisCmd, RedisObject, RedisString},
-};
+use dt_common::meta::redis::{redis_entry::RedisEntry, redis_object::RedisCmd};
 use dt_common::{error::DtError, log_debug, log_info};
 use sqlx::types::chrono;
 
 use super::{
-    entry_parser::entry_parser::EntryParser, entry_rewriter::EntryRewriter,
+    entry_parser::entry_parser::EntryParser,
+    entry_rewriter::{EntryRewriter, PendingRewrite},
     reader::rdb_reader::RdbReader,
 };
 use crate::extractor::redis::{rdb::entry_parser::module2_parser::ModuleParser, StreamReader};
@@ -32,28 +30,16 @@ const RDB_MODULE_OPCODE_FLOAT: u64 = 3; // Float.
 const RDB_MODULE_OPCODE_DOUBLE: u64 = 4; // Double.
 const RDB_MODULE_OPCODE_STRING: u64 = 5; // String.
 
-// End a read at a member or quicklist node boundary, never inside a value.
-const REWRITE_CHUNK_BYTES: usize = 64 * 1024;
-
-struct PendingRewrite {
-    key: RedisString,
-    expire_at_ms: Option<i64>,
-    parser: EntryParser,
-    commands: Box<dyn Iterator<Item = RedisCmd> + Send>,
-}
-
 pub struct RdbParser<'a> {
     rewriter: Option<EntryRewriter>,
     pending: Option<PendingRewrite>,
-    pub reader: RdbReader<'a>,
+    reader: RdbReader<'a>,
     pub repl_stream_db_id: i64,
     pub now_db_id: i64,
     pub expire_ms: i64,
     pub expire_at_ms: Option<i64>,
     pub idle: i64,
     pub freq: i64,
-
-    pub is_end: bool,
 }
 
 impl<'a> RdbParser<'a> {
@@ -68,7 +54,6 @@ impl<'a> RdbParser<'a> {
             expire_at_ms: None,
             idle: 0,
             freq: 0,
-            is_end: false,
         }
     }
 
@@ -88,12 +73,31 @@ impl<'a> RdbParser<'a> {
     }
 
     pub async fn load_entry(&mut self) -> anyhow::Result<Option<RedisEntry>> {
-        if self.pending.is_some() {
-            return self.next_command().await;
+        loop {
+            if let Some(pending) = &mut self.pending {
+                if let Some(entry) = pending.next() {
+                    return Ok(Some(entry));
+                }
+                self.pending = None;
+            }
+            let type_byte = self.reader.read_byte().await?;
+            log_debug!("rdb type_byte: {}", type_byte);
+            if type_byte == K_EOF {
+                let remaining = self
+                    .reader
+                    .rdb_length
+                    .checked_sub(self.reader.position)
+                    .context(DtError::redis_rdb("RDB end exceeds the declared length"))?;
+                self.reader.read_bytes(remaining).await?;
+                return Ok(None);
+            }
+            if let Some(entry) = self.load_record(type_byte).await? {
+                return Ok(Some(entry));
+            }
         }
-        let type_byte = self.reader.read_byte().await?;
-        log_debug!("rdb type_byte: {}", type_byte);
+    }
 
+    async fn load_record(&mut self, type_byte: u8) -> anyhow::Result<Option<RedisEntry>> {
         match type_byte {
             K_FLAG_SLOT_INFO => {
                 self.reader.read_length().await?; // slot id
@@ -193,35 +197,19 @@ impl<'a> RdbParser<'a> {
                 )
             }
 
-            K_FLAG_EXPIRE_MS => {
-                let mut expire_ms = self.reader.read_u64().await? as i64;
-                self.expire_at_ms = Some(expire_ms);
-                expire_ms -= chrono::Utc::now().timestamp_millis();
-                if expire_ms < 0 {
-                    expire_ms = 1
-                }
-                self.expire_ms = expire_ms;
-            }
-
-            K_FLAG_EXPIRE => {
-                let mut expire_ms = self.reader.read_u32().await? as i64 * 1000;
-                self.expire_at_ms = Some(expire_ms);
-                expire_ms -= chrono::Utc::now().timestamp_millis();
-                if expire_ms < 0 {
-                    expire_ms = 1
-                }
-                self.expire_ms = expire_ms;
+            K_FLAG_EXPIRE_MS | K_FLAG_EXPIRE => {
+                let deadline = if type_byte == K_FLAG_EXPIRE_MS {
+                    self.reader.read_u64().await? as i64
+                } else {
+                    self.reader.read_u32().await? as i64 * 1000
+                };
+                self.expire_at_ms = Some(deadline);
+                let remaining = deadline - chrono::Utc::now().timestamp_millis();
+                self.expire_ms = if remaining < 0 { 1 } else { remaining };
             }
 
             K_FLAG_SELECT => {
                 self.now_db_id = self.reader.read_length().await? as i64;
-            }
-
-            K_EOF => {
-                self.is_end = true;
-                self.reader
-                    .read_bytes(self.reader.rdb_length - self.reader.position)
-                    .await?;
             }
 
             _ => {
@@ -236,114 +224,37 @@ impl<'a> RdbParser<'a> {
     }
 
     async fn load_value(&mut self, type_byte: u8) -> anyhow::Result<Option<RedisEntry>> {
-        let key = self.reader.read_string().await?;
-        let start = self.reader.position;
-        let threshold = self
-            .rewriter
-            .as_ref()
-            .map_or(usize::MAX, EntryRewriter::rewrite_threshold);
-        let incremental = self
-            .rewriter
-            .as_ref()
-            .is_some_and(|writer| !EntryParser::needs_full_value(type_byte, writer.target_version));
-        self.reader.copy_raw = !incremental || threshold > 0;
-        let mut parser = EntryParser::new(&mut self.reader, type_byte).await?;
-        let chunk_size = if incremental {
-            REWRITE_CHUNK_BYTES
-        } else {
-            usize::MAX
-        };
-        let mut replay_prefix = false;
-        // Until the DUMP threshold is reached, retain only the encoded prefix.
-        let mut value = loop {
-            let value = parser
-                .parse_object(&mut self.reader, key.clone(), chunk_size)
-                .await?;
-            if !parser.has_more() || self.reader.position - start >= threshold {
-                break value;
-            }
-            replay_prefix = true;
-        };
-        self.reader.copy_raw = false;
-
         let mut entry = RedisEntry::new();
         entry.is_base = true;
         entry.db_id = self.now_db_id;
-        entry.key = key;
+        entry.key = self.reader.read_string().await?;
         entry.value_type_byte = type_byte;
         entry.expire_ms = std::mem::take(&mut self.expire_ms);
         entry.expire_at_ms = self.expire_at_ms.take();
+
+        let start = self.reader.position;
+        if let Some(rewriter) = &self.rewriter {
+            self.reader.raw_limit = rewriter.raw_limit(type_byte);
+        }
+        let value =
+            EntryParser::parse_object(&mut self.reader, type_byte, entry.key.clone()).await?;
+        let encoded_size = self.reader.position - start;
         let Some(rewriter) = &self.rewriter else {
-            entry.raw_bytes = self.reader.drain_raw_bytes();
+            entry.rdb_value_size = Some(encoded_size);
             entry.value = value;
             return Ok(Some(entry));
         };
 
-        if self.reader.position - start < threshold || !rewriter.can_rewrite(&value) {
-            drop(value);
-            entry.cmd = rewriter.restore(&entry, self.reader.drain_raw_bytes())?;
-            entry.expire_at_ms = None;
-            return Ok(Some(entry));
-        }
-
-        if replay_prefix {
-            drop(value);
-            self.reader.replay_raw();
-            parser = EntryParser::new(&mut self.reader, type_byte).await?;
-            value = parser
-                .parse_object(&mut self.reader, entry.key.clone(), chunk_size)
-                .await?;
-        } else {
-            self.reader.raw_bytes = Vec::new();
-        }
-        let reset = !matches!(value, RedisObject::String(_));
-        self.pending = Some(PendingRewrite {
-            key: entry.key.clone(),
-            expire_at_ms: entry.expire_at_ms,
-            parser,
-            commands: EntryRewriter::rewrite(value)?,
-        });
-        if reset {
-            entry.cmd = RedisCmd::from_str_args(&["DEL"]);
-            entry.cmd.add_redis_arg(&entry.key);
-            return Ok(Some(entry));
-        }
-        self.next_command().await
-    }
-
-    async fn next_command(&mut self) -> anyhow::Result<Option<RedisEntry>> {
-        let Some(pending) = &mut self.pending else {
+        let raw = self.reader.drain_raw_bytes();
+        if rewriter.should_rewrite(&value, encoded_size) {
+            drop(raw);
+            self.pending = Some(PendingRewrite::new(entry, value)?);
             return Ok(None);
-        };
-        let mut entry = RedisEntry::new();
-        entry.is_base = true;
-        entry.db_id = self.now_db_id;
-        entry.value_type_byte = pending.parser.type_byte;
-        entry.expire_at_ms = pending.expire_at_ms;
-        loop {
-            if let Some(cmd) = pending.commands.next() {
-                entry.key = pending.key.clone();
-                entry.cmd = cmd;
-                return Ok(Some(entry));
-            }
-            if !pending.parser.has_more() {
-                let deadline = pending.expire_at_ms;
-                std::mem::swap(&mut entry.key, &mut pending.key);
-                self.pending = None;
-                if let Some(deadline) = deadline {
-                    entry.cmd = RedisCmd::from_str_args(&["PEXPIREAT"]);
-                    entry.cmd.add_redis_arg(&entry.key);
-                    entry.cmd.add_str_arg(&deadline.to_string());
-                    return Ok(Some(entry));
-                }
-                return Ok(None);
-            }
-            let value = pending
-                .parser
-                .parse_object(&mut self.reader, pending.key.clone(), REWRITE_CHUNK_BYTES)
-                .await?;
-            pending.commands = EntryRewriter::rewrite(value)?;
         }
+
+        drop(value);
+        rewriter.restore(&mut entry, raw)?;
+        Ok(Some(entry))
     }
 }
 
@@ -351,16 +262,12 @@ impl<'a> RdbParser<'a> {
 mod tests {
     use std::io::Cursor;
 
-    use dt_common::meta::redis::command::key_parser::KeyParser;
+    use dt_common::meta::redis::{command::key_parser::KeyParser, redis_object::RedisObject};
 
     use super::*;
 
     fn rewriter(method: &str, threshold: u64, version: f32) -> EntryRewriter {
-        EntryRewriter {
-            method: method.parse().unwrap(),
-            force_rewrite_threshold_mb: threshold,
-            target_version: version,
-        }
+        EntryRewriter::new(method.parse().unwrap(), threshold, version)
     }
 
     fn string(buf: &mut Vec<u8>, len: usize, byte: u8) {
@@ -375,10 +282,8 @@ mod tests {
         let reader = RdbReader::new(&mut cursor, data.len());
         let mut parser = RdbParser::new(reader, 0, writer);
         let mut entries = Vec::new();
-        while !parser.is_end {
-            if let Some(entry) = parser.load_entry().await.unwrap() {
-                entries.push(entry);
-            }
+        while let Some(entry) = parser.load_entry().await.unwrap() {
+            entries.push(entry);
         }
         entries
     }
@@ -413,7 +318,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_emits_one_command_per_entry_before_reading_the_whole_key() {
+    async fn list_is_fully_parsed_before_emitting_one_command_per_entry() {
         let parser = KeyParser::new().unwrap();
         for method in ["restore", "rewrite"] {
             let mut data = vec![K_FLAG_SELECT, 3, K_FLAG_EXPIRE_MS];
@@ -430,11 +335,8 @@ mod tests {
             let reader = RdbReader::new(&mut cursor, data.len());
             let mut rdb = RdbParser::new(reader, 0, Some(rewriter(method, 1, 7.0)));
             let mut count = 0;
-            while !rdb.is_end {
-                let Some(mut entry) = rdb.load_entry().await.unwrap() else {
-                    continue;
-                };
-                assert!(entry.raw_bytes.is_empty());
+            while let Some(mut entry) = rdb.load_entry().await.unwrap() {
+                assert_eq!(entry.rdb_value_size, None);
                 assert!(matches!(entry.value, RedisObject::Unknown));
                 assert_eq!(entry.db_id, 3);
                 if count < 8 {
@@ -443,13 +345,10 @@ mod tests {
                         [KeyParser::calc_slot(&[255, 0])]
                     );
                     assert_eq!(entry.cmd.args[1], [255, 0]);
+                    assert_eq!(rdb.reader.position, end);
                 }
                 match count {
-                    0 => {
-                        assert_eq!(entry.cmd.get_name(), "DEL");
-                        assert!(rdb.reader.position < end);
-                        assert!(!rdb.reader.copy_raw);
-                    }
+                    0 => assert_eq!(entry.cmd.get_name(), "DEL"),
                     1..=6 => {
                         assert_eq!(entry.cmd.get_name(), "rpush");
                         assert_eq!(entry.cmd.args[2], vec![count - 1; 256 * 1024]);
@@ -479,15 +378,164 @@ mod tests {
         }
     }
 
+    const ZIPLIST_HEADER: &[u8] = &[10, 1, b'k'];
+    const QUICKLIST_2_HEADER: &[u8] = &[18, 1, b'k', 1, 2];
+
+    fn ziplist(count: usize) -> Vec<u8> {
+        let mut buf = vec![0; 8];
+        buf.extend_from_slice(&u16::try_from(count).unwrap_or(u16::MAX).to_le_bytes());
+        let mut tail = 0;
+        let mut prev_len = 0;
+        for i in 0..count {
+            tail = buf.len();
+            if prev_len >= 0xfe {
+                buf.push(0xfe);
+                buf.extend_from_slice(&(prev_len as u32).to_le_bytes());
+            } else {
+                buf.push(prev_len as u8);
+            }
+            if i == 0 {
+                // A 300-byte string forces a five-byte prevlen on the next entry.
+                buf.extend_from_slice(&[0x41, 0x2c]);
+                buf.extend_from_slice(&[0xff; 300]);
+            } else {
+                buf.push(16);
+                buf.extend_from_slice(&(i as u128).to_le_bytes());
+            }
+            prev_len = buf.len() - tail;
+        }
+        buf[4..8].copy_from_slice(&(tail as u32).to_le_bytes());
+        buf.push(0xff);
+        buf
+    }
+
+    fn listpack(count: usize) -> Vec<u8> {
+        let mut buf = vec![0; 4];
+        buf.extend_from_slice(&u16::try_from(count).unwrap_or(u16::MAX).to_le_bytes());
+        for i in 0..count {
+            buf.push(0x90); // 16-byte string
+            buf.extend_from_slice(&(i as u128).to_le_bytes());
+            buf.push(17);
+        }
+        buf.push(0xff);
+        buf
+    }
+
+    fn packed_list_record(header: &[u8], mut buf: Vec<u8>) -> Vec<u8> {
+        let size = buf.len() as u32;
+        buf[..4].copy_from_slice(&size.to_le_bytes());
+        let mut data = header.to_vec();
+        data.push(0x80);
+        data.extend_from_slice(&size.to_be_bytes());
+        data.extend_from_slice(&buf);
+        data
+    }
+
     #[tokio::test]
-    async fn hash_field_and_key_deadlines_survive_chunk_boundaries() {
+    async fn packed_lists_rewrite_every_member_across_the_count_limit() {
+        for count in [65_534, 65_535, 65_536] {
+            for (header, buf) in [
+                (ZIPLIST_HEADER, ziplist(count)),
+                (QUICKLIST_2_HEADER, listpack(count)),
+            ] {
+                let mut data = packed_list_record(header, buf);
+                data.push(K_EOF);
+                let mut cursor = Cursor::new(data.as_slice());
+                let reader = RdbReader::new(&mut cursor, data.len());
+                let mut parser = RdbParser::new(reader, 0, Some(rewriter("restore", 1, 7.0)));
+                let reset = parser.load_entry().await.unwrap().unwrap();
+                assert_eq!(reset.cmd.args_to_string(), ["DEL", "k"]);
+                let mut i = 0;
+                while let Some(entry) = parser.load_entry().await.unwrap() {
+                    assert_eq!(entry.cmd.args[0], b"rpush");
+                    assert_eq!(entry.cmd.args[1], b"k");
+                    if header == ZIPLIST_HEADER && i == 0 {
+                        assert_eq!(entry.cmd.args[2], [0xff; 300]);
+                    } else {
+                        assert_eq!(entry.cmd.args[2], (i as u128).to_le_bytes());
+                    }
+                    i += 1;
+                }
+                assert_eq!(i, count, "RDB type {}", header[0]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn packed_lists_validate_counts_and_end_markers_before_rewrite() {
+        for (header, buf, offset) in [
+            (ZIPLIST_HEADER, ziplist(2), 8),
+            (QUICKLIST_2_HEADER, listpack(2), 4),
+        ] {
+            for (count, end, valid) in [
+                (1, &[0xff][..], false),
+                (3, &[0xff], false),
+                // Deleting members can leave a short list with an unknown count.
+                (u16::MAX, &[0xff], true),
+                (u16::MAX, &[], false),
+                (u16::MAX, &[0xff, 0xff], false),
+            ] {
+                let mut body = buf[..buf.len() - 1].to_vec();
+                body[offset..offset + 2].copy_from_slice(&count.to_le_bytes());
+                body.extend_from_slice(end);
+                let mut data = packed_list_record(header, body);
+                data.push(K_EOF);
+                let mut cursor = Cursor::new(data.as_slice());
+                let reader = RdbReader::new(&mut cursor, data.len());
+                let mut parser = RdbParser::new(reader, 0, Some(rewriter("rewrite", 0, 7.0)));
+                if valid {
+                    for name in ["DEL", "rpush", "rpush"] {
+                        assert_eq!(
+                            parser.load_entry().await.unwrap().unwrap().cmd.get_name(),
+                            name
+                        );
+                    }
+                    assert!(parser.load_entry().await.unwrap().is_none());
+                } else {
+                    assert!(
+                        parser.load_entry().await.is_err(),
+                        "{header:?} {count} {end:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn packed_hashes_and_zsets_require_complete_pairs() {
+        // The field/member is "a" and the value/score is the integer 1.
+        let zip_pair = [0, 0, 0, 0, 13, 0, 0, 0, 2, 0, 0, 1, b'a', 3, 0xf2, 0xff];
+        let lp_pair = [0, 0, 0, 0, 2, 0, 0x81, b'a', 2, 1, 1, 0xff];
+        let hset = ["hset", "k", "a", "1"];
+        let zadd = ["zadd", "k", "1", "a"];
+        for (kind, expected, pair, incomplete) in [
+            (13, hset, zip_pair.to_vec(), ziplist(1)),
+            (12, zadd, zip_pair.to_vec(), ziplist(1)),
+            (16, hset, lp_pair.to_vec(), listpack(1)),
+            (17, zadd, lp_pair.to_vec(), listpack(1)),
+        ] {
+            let header = [kind, 1, b'k'];
+            let data = packed_list_record(&header, incomplete);
+            let mut cursor = Cursor::new(data.as_slice());
+            let reader = RdbReader::new(&mut cursor, data.len());
+            let mut parser = RdbParser::new(reader, 0, Some(rewriter("rewrite", 0, 7.0)));
+            assert!(parser.load_entry().await.is_err(), "RDB type {kind}");
+
+            let data = packed_list_record(&header, pair);
+            let entries = parse(data, Some(rewriter("rewrite", 0, 7.0))).await;
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[0].cmd.args_to_string(), ["DEL", "k"]);
+            assert_eq!(entries[1].cmd.args_to_string(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn hash_field_deadlines_follow_their_fields_before_key_expiration() {
         let mut data = vec![K_FLAG_EXPIRE_MS];
         data.extend_from_slice(&4102444801000i64.to_le_bytes());
         data.extend_from_slice(&[24, 1, b'k']);
         data.extend_from_slice(&4102444800000u64.to_le_bytes());
-        data.extend_from_slice(&[2, 1, 1, b'f']);
-        string(&mut data, REWRITE_CHUNK_BYTES, 0);
-        data.extend_from_slice(&[4, 1, b'g', 1, b'v']);
+        data.extend_from_slice(&[2, 1, 1, b'f', 1, b'u', 4, 1, b'g', 1, b'v']);
         let fallback = parse(data.clone(), Some(rewriter("rewrite", 0, 7.0))).await;
         assert_eq!(fallback.len(), 1);
         assert_eq!(fallback[0].cmd.get_name(), "restore");
@@ -496,20 +544,59 @@ mod tests {
         let entries = parse(data, Some(rewriter("rewrite", 0, 7.4))).await;
         assert_eq!(entries.len(), 6);
         assert_eq!(entries[0].cmd.args_to_string(), ["DEL", "k"]);
-        assert_eq!(entries[1].cmd.get_name(), "hset");
-        assert_eq!(
-            entries[2].cmd.args_to_string(),
-            ["hpexpireat", "k", "4102444800000", "fields", "1", "f"]
-        );
-        assert_eq!(entries[3].cmd.args_to_string(), ["hset", "k", "g", "v"]);
-        assert_eq!(
-            entries[4].cmd.args_to_string(),
-            ["hpexpireat", "k", "4102444800003", "fields", "1", "g"]
-        );
+        // A hash has no field order, but each deadline must follow its own HSET.
+        let mut pairs: Vec<_> = entries[1..5].chunks_exact(2).collect();
+        pairs.sort_by_key(|pair| &pair[0].cmd.args[2]);
+        for (pair, (field, value, deadline)) in pairs
+            .iter()
+            .zip([("f", "u", "4102444800000"), ("g", "v", "4102444800003")])
+        {
+            assert_eq!(pair[0].cmd.args_to_string(), ["hset", "k", field, value]);
+            assert_eq!(
+                pair[1].cmd.args_to_string(),
+                ["hpexpireat", "k", deadline, "fields", "1", field]
+            );
+        }
         assert_eq!(
             entries[5].cmd.args_to_string(),
             ["PEXPIREAT", "k", "4102444801000"]
         );
+    }
+
+    #[tokio::test]
+    async fn pre_ga_hash_deadlines_are_absolute_and_counted_as_decoded_bytes() {
+        let mut data = vec![22, 1, b'k', 1, 0x81];
+        data.extend_from_slice(&4102444800000u64.to_be_bytes());
+        data.extend_from_slice(&[1, b'f', 1, b'v']);
+
+        let entries = parse(data.clone(), None).await;
+        assert_eq!(entries[0].rdb_value_size, Some(data.len() - 3));
+        assert_eq!(entries[0].get_data_malloc_size(), 2 + 1 + 1 + 13);
+
+        let entries = parse(data, Some(rewriter("rewrite", 0, 7.4))).await;
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[1].cmd.args_to_string(), ["hset", "k", "f", "v"]);
+        assert_eq!(
+            entries[2].cmd.args_to_string(),
+            ["hpexpireat", "k", "4102444800000", "fields", "1", "f"]
+        );
+    }
+
+    #[tokio::test]
+    async fn late_hash_deadline_requires_the_whole_dump_on_older_targets() {
+        let mut data = vec![24, 1, b'k'];
+        data.extend_from_slice(&4102444800000u64.to_le_bytes());
+        data.extend_from_slice(&[2, 0, 1, b'f']);
+        string(&mut data, 1_000_000, 0);
+        data.extend_from_slice(&[1, 1, b'g', 1, b'v']);
+
+        for method in ["restore", "rewrite"] {
+            let entries = parse(data.clone(), Some(rewriter(method, 1, 7.0))).await;
+            assert_eq!(entries.len(), 1);
+            let cmd = &entries[0].cmd;
+            assert_eq!(cmd.get_name(), "restore");
+            assert_eq!(&cmd.args[3][1..data.len() - 2], &data[3..]);
+        }
     }
 
     #[tokio::test]
@@ -531,22 +618,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn checks_and_statistics_still_receive_the_whole_object() {
-        let mut data = vec![1, 1, b'k', 2];
-        string(&mut data, REWRITE_CHUNK_BYTES, 0);
-        string(&mut data, REWRITE_CHUNK_BYTES, 1);
-        let entries = parse(data.clone(), None).await;
+    async fn compressed_values_keep_encoded_statistics_and_decoded_queue_size() {
+        // LZF encodes 32 copies of 'a' in five bytes.
+        let data = vec![1, 1, b'k', 2, 0xc3, 5, 32, 0, b'a', 0xe0, 22, 0, 1, b'b'];
+        let entries = parse(data, None).await;
         assert_eq!(entries.len(), 1);
-        assert!(entries[0].cmd.args.is_empty());
-        assert_eq!(entries[0].raw_bytes, data[3..]);
-        let RedisObject::List(list) = &entries[0].value else {
+        let entry = &entries[0];
+        assert!(entry.cmd.args.is_empty());
+        assert_eq!(entry.rdb_value_size, Some(11));
+        // The routing key and the object's key are independently owned.
+        assert_eq!(entry.get_data_malloc_size(), 1 + 1 + 32 + 1);
+        let RedisObject::List(list) = &entry.value else {
             panic!("expected list")
         };
         assert_eq!(list.elements.len(), 2);
+        assert_eq!(list.elements[0].as_bytes(), &[b'a'; 32]);
+        assert_eq!(list.elements[1].as_bytes(), b"b");
     }
 
     #[tokio::test]
-    async fn truncated_collection_fails_before_expiration() {
+    async fn truncated_collection_fails_before_del_even_above_the_threshold() {
         let mut data = vec![K_FLAG_EXPIRE_MS];
         data.extend_from_slice(&4102444801000i64.to_le_bytes());
         data.extend_from_slice(&[1, 1, b'k', 3]);
@@ -557,14 +648,8 @@ mod tests {
             let mut cursor = Cursor::new(data.as_slice());
             let reader = RdbReader::new(&mut cursor, data.len());
             let mut parser = RdbParser::new(reader, 0, Some(rewriter(method, 1, 7.0)));
-            assert!(parser.load_entry().await.unwrap().is_none());
-            for name in ["DEL", "rpush", "rpush"] {
-                assert_eq!(
-                    parser.load_entry().await.unwrap().unwrap().cmd.get_name(),
-                    name
-                );
-            }
             assert!(parser.load_entry().await.is_err());
+            assert!(parser.reader.drain_raw_bytes().is_empty());
         }
     }
 
@@ -591,7 +676,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn collection_counts_are_read_once_across_chunks() {
+    async fn collection_members_rewrite_individually_or_restore_as_one_dump() {
         for (kind, command) in [
             (1, "rpush"),
             (2, "sadd"),
@@ -601,7 +686,7 @@ mod tests {
         ] {
             let mut data = vec![kind, 1, b'k', 2];
             for byte in [b'a', b'b'] {
-                string(&mut data, REWRITE_CHUNK_BYTES, byte);
+                data.extend_from_slice(&[1, byte]);
                 match kind {
                     3 => data.extend_from_slice(&[1, b'1']),
                     4 => data.extend_from_slice(&[1, b'v']),
@@ -612,11 +697,16 @@ mod tests {
             let entries = parse(data.clone(), Some(rewriter("rewrite", 0, 7.0))).await;
             assert_eq!(entries.len(), 3);
             assert_eq!(entries[0].cmd.get_name(), "DEL");
-            for (entry, byte) in entries[1..].iter().zip([b'a', b'b']) {
+            let mut members = Vec::new();
+            for entry in &entries[1..] {
                 assert_eq!(entry.cmd.get_name(), command);
                 let member = if command == "zadd" { 3 } else { 2 };
-                assert_eq!(entry.cmd.args[member], vec![byte; REWRITE_CHUNK_BYTES]);
+                members.push(entry.cmd.args[member].as_slice());
             }
+            if command == "hset" {
+                members.sort_unstable();
+            }
+            assert_eq!(members, [b"a", b"b"]);
             let entries = parse(data.clone(), Some(rewriter("restore", 1, 7.0))).await;
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].cmd.get_name(), "restore");

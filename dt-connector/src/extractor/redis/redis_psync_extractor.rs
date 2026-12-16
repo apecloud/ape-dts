@@ -235,43 +235,37 @@ impl RedisPsyncExtractor {
         let rdb_length = rdb_length_str.parse::<usize>()?;
 
         let reader = RdbReader::new(stream_reader, rdb_length);
-        let mut parser = RdbParser::new(reader, self.now_db_id, self.rewriter.clone());
+        let mut parser = RdbParser::new(reader, self.now_db_id, self.rewriter);
 
         let version = parser.load_meta().await?;
         log_info!("source redis version: {:?}", version);
 
-        loop {
-            if let Some(entry) = parser.load_entry().await? {
-                self.now_db_id = entry.db_id;
-                if matches!(
-                    self.extract_type,
-                    ExtractType::Snapshot | ExtractType::SnapshotAndCdc
-                ) {
-                    if let Some(data_marker) = &self.extract_state.data_marker {
-                        if data_marker.is_redis_marker_info(&entry) {
-                            continue;
-                        }
+        while let Some(entry) = parser.load_entry().await? {
+            self.now_db_id = entry.db_id;
+            if matches!(
+                self.extract_type,
+                ExtractType::Snapshot | ExtractType::SnapshotAndCdc
+            ) {
+                if let Some(data_marker) = &self.extract_state.data_marker {
+                    if data_marker.is_redis_marker_info(&entry) {
+                        continue;
                     }
-
-                    Self::push_to_buf(
-                        &self.base_extractor,
-                        &mut self.extract_state,
-                        &mut self.filter,
-                        entry,
-                        Position::None,
-                    )
-                    .await?;
                 }
-            }
 
-            if parser.is_end {
-                log_info!(
-                    "end extracting data from rdb, all count: {}",
-                    self.extract_state.monitor.counters.pushed_record_count
-                );
-                break;
+                Self::push_to_buf(
+                    &self.base_extractor,
+                    &mut self.extract_state,
+                    &mut self.filter,
+                    entry,
+                    Position::None,
+                )
+                .await?;
             }
         }
+        log_info!(
+            "end extracting data from rdb, all count: {}",
+            self.extract_state.monitor.counters.pushed_record_count
+        );
 
         // this log to mark the snapshot rdb was all received
         let position = Self::position_from_parts(
@@ -685,11 +679,7 @@ mod tests {
         let mut parser = RdbParser::new(
             reader,
             0,
-            Some(EntryRewriter {
-                method: RedisWriteMethod::Rewrite,
-                force_rewrite_threshold_mb: 0,
-                target_version: 7.0,
-            }),
+            Some(EntryRewriter::new(RedisWriteMethod::Rewrite, 0, 7.0)),
         );
         for expected in [
             &["DEL", "k"][..],
@@ -697,29 +687,22 @@ mod tests {
             &["rpush", "k", "b"],
             &["PEXPIREAT", "k", "4102444801000"],
         ] {
-            let entry = loop {
-                assert!(!parser.is_end);
-                if let Some(entry) = parser.load_entry().await.unwrap() {
-                    break entry;
-                }
-            };
+            let entry = parser.load_entry().await.unwrap().unwrap();
             RedisPsyncExtractor::push_to_buf(&base, &mut state, &mut filter, entry, Position::None)
                 .await
                 .unwrap();
+            let size = 1 + expected.iter().map(|arg| arg.len()).sum::<usize>();
+            assert_eq!(base.buffer.get_curr_size(), size as u64);
             let item = base.buffer.pop().await.unwrap();
+            assert_eq!(base.buffer.get_curr_size(), 0);
             assert_eq!(item.position, Position::None);
             let DtData::Redis { entry } = item.dt_data else {
                 panic!("expected Redis item")
             };
             assert_eq!(entry.cmd.args_to_string(), expected);
-            assert_eq!(
-                entry.data_size,
-                entry.key.as_bytes().len() + entry.cmd.get_malloc_size()
-            );
+            assert_eq!(entry.data_size, size);
         }
-        while !parser.is_end {
-            assert!(parser.load_entry().await.unwrap().is_none());
-        }
+        assert!(parser.load_entry().await.unwrap().is_none());
         let mut entry = RedisEntry::new();
         entry.cmd = RedisCmd::from_str_args(&["RPUSH", "k", "c"]);
         let position = Position::Redis {

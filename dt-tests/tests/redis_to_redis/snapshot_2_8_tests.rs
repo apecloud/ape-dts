@@ -6,6 +6,12 @@ mod test {
 
     #[tokio::test]
     #[serial]
+    async fn snapshot_basic_test() {
+        TestBase::run_redis_snapshot_test("redis_to_redis/snapshot/2_8/basic_test").await;
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn snapshot_cmds_test() {
         TestBase::run_redis_snapshot_test("redis_to_redis/snapshot/2_8/cmds_test").await;
     }

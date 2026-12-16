@@ -214,7 +214,7 @@ impl RedisClusterPsyncExtractor {
         let heartbeat_hash_tag = Self::heartbeat_hash_tag(&node);
 
         Ok(RedisPsyncExtractor {
-            rewriter: self.rewriter.clone(),
+            rewriter: self.rewriter,
             conn: RedisClient::new(&node_url, &self.connection_auth).await?,
             progress: self.progress.clone(),
             repl_port: self.repl_port,

@@ -190,7 +190,7 @@ impl From<Vec<u8>> for RedisString {
 impl From<String> for RedisString {
     fn from(str: String) -> Self {
         Self {
-            bytes: str.as_bytes().to_vec(),
+            bytes: str.into_bytes(),
         }
     }
 }
@@ -307,11 +307,10 @@ impl RedisObject {
             }
             RedisObject::Hash(v) => {
                 let mut size = 0;
-                for (key, value) in v.value.iter() {
-                    let (hash_value, expire) = value;
-                    size += key.bytes.len() + hash_value.bytes.len() + 8;
-                    if expire.is_some() {
-                        size += 8;
+                for (key, (value, expire)) in &v.value {
+                    size += key.bytes.len() + value.bytes.len();
+                    if let Some(expire) = expire {
+                        size += expire.bytes.len();
                     }
                 }
                 size + v.key.bytes.len()
@@ -332,10 +331,8 @@ impl RedisObject {
             }
             RedisObject::Stream(v) => {
                 let mut size = 0;
-                for cmd in v.cmds.iter() {
-                    for arg in cmd.args.iter() {
-                        size += arg.len();
-                    }
+                for cmd in &v.cmds {
+                    size += cmd.get_malloc_size();
                 }
                 size + v.key.bytes.len()
             }

@@ -41,29 +41,41 @@ impl RdbReader<'_> {
         let mut reader = Cursor::new(buf.as_bytes());
 
         let _all_bytes = reader.read_u32::<LittleEndian>()?; // discard the number of bytes
-        let size = reader.read_u16::<LittleEndian>()?;
-
+        let count = reader.read_u16::<LittleEndian>()?;
         let mut elements = Vec::new();
-        for _ in 0..size {
-            let ele = Self::read_listpack_entry(&mut reader).await?;
-            elements.push(ele);
+        loop {
+            // A count of 0xffff means the listpack must be scanned to its end.
+            let first_byte = reader.read_u8()?;
+            let is_end = first_byte == 0xFF;
+            let reached_count = elements.len() == usize::from(count);
+            if count != u16::MAX && reached_count != is_end {
+                bail!(DtError::redis_rdb(format!(
+                    "listpack end marker does not match declared count {count}"
+                )));
+            }
+            if is_end {
+                break;
+            }
+            elements.push(Self::read_listpack_entry(&mut reader, first_byte).await?);
         }
-
-        let last_byte = reader.read_u8()?;
-        if last_byte != 0xFF {
-            bail! {DtError::redis_rdb("read_listpack: last byte is not 0xFF")};
+        if reader.position() != reader.get_ref().len() as u64 {
+            bail!(DtError::redis_rdb(
+                "trailing data after listpack end marker"
+            ));
         }
         Ok(elements)
     }
 
     // https://github.com/redis/redis/blob/unstable/src/listpack.c lpGetWithSize
-    async fn read_listpack_entry(reader: &mut Cursor<&[u8]>) -> anyhow::Result<RedisString> {
+    async fn read_listpack_entry(
+        reader: &mut Cursor<&[u8]>,
+        first_byte: u8,
+    ) -> anyhow::Result<RedisString> {
         let mut val: i64;
         let mut uval: u64;
         let negstart: u64;
         let negmax: u64;
 
-        let first_byte = reader.read_u8()?;
         if (first_byte & LP_ENCODING_7BIT_UINT_MASK) == LP_ENCODING_7BIT_UINT {
             // 7bit uint
             uval = u64::from(first_byte & 0x7f); // 0x7f is 01111111

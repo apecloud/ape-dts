@@ -31,48 +31,39 @@ impl RdbReader<'_> {
         let _ = reader.read_u32::<LittleEndian>()?; // zlbytes
         let _ = reader.read_u32::<LittleEndian>()?; // zltail
 
-        let size = reader.read_u16::<LittleEndian>()? as usize;
+        let count = reader.read_u16::<LittleEndian>()?; // zllen
         let mut elements = Vec::new();
-        if size == 65535 {
-            // 2^16-1, we need to traverse the entire list to know how many items it holds.
-            loop {
-                let first_byte = reader.read_u8()?;
-                if first_byte == 0xFE {
-                    break;
-                }
-                let ele = Self::read_zip_list_entry(&mut reader, first_byte).await?;
-                elements.push(ele);
+        loop {
+            // With an unknown zllen (0xffff), only zlend ends the list.
+            let prev_len = reader.read_u8()?;
+            let is_end = prev_len == 0xFF;
+            let reached_count = elements.len() == usize::from(count);
+            if count != u16::MAX && reached_count != is_end {
+                bail!(DtError::redis_rdb(format!(
+                    "ziplist end marker does not match declared count {count}"
+                )));
             }
-        } else {
-            for _ in 0..size {
-                let first_byte = reader.read_u8()?;
-                let ele = Self::read_zip_list_entry(&mut reader, first_byte).await?;
-                elements.push(ele);
+            if is_end {
+                break;
             }
-
-            let last_byte = reader.read_u8()?;
-            if last_byte != 0xFF {
-                bail! {DtError::redis_rdb(format!(
-                    "invalid zipList lastByte encoding: {}",
-                    last_byte
-                ))}
-            }
+            elements.push(Self::read_zip_list_entry(&mut reader, prev_len).await?);
         }
-
+        if reader.position() != reader.get_ref().len() as u64 {
+            bail!(DtError::redis_rdb("trailing data after ziplist end marker"));
+        }
         Ok(elements)
     }
 
     async fn read_zip_list_entry(
         reader: &mut Cursor<&[u8]>,
-        first_byte: u8,
+        prev_len: u8,
     ) -> anyhow::Result<RedisString> {
-        // read prevlen
-        if first_byte == 0xFE {
+        if prev_len == 0xFE {
             let _prevlen = reader.read_u32::<LittleEndian>()?;
         }
 
         // read encoding
-        let first_byte = reader.read_bytes(1).await?[0];
+        let first_byte = reader.read_u8()?;
         let first_2_bits = (first_byte & 0xc0) >> 6; // first 2 bits of encoding
         match first_2_bits {
             ZIP_STR_06B => {

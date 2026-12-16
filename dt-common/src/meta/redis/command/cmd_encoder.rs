@@ -22,15 +22,18 @@ pub struct CmdEncoder {}
 impl CmdEncoder {
     pub fn encode(cmd: &RedisCmd) -> Vec<u8> {
         let mut buf = Vec::new();
+        Self::encode_into(cmd, &mut buf);
+        buf
+    }
 
+    pub fn encode_into(cmd: &RedisCmd, buf: &mut Vec<u8>) {
         buf.push(RESP_ARRAY);
         // write array length
-        Self::write_length(&mut buf, cmd.args.len());
+        Self::write_length(buf, cmd.args.len());
 
         for arg in cmd.args.iter() {
-            Self::write_arg(&mut buf, arg);
+            Self::write_arg(buf, arg);
         }
-        buf
     }
 
     pub fn write_arg(buf: &mut Vec<u8>, arg: &[u8]) {

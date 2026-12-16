@@ -431,46 +431,33 @@ impl SinkerUtil {
                     }
                 }
 
+                let mut add_sinker = |conn, cluster_node| -> anyhow::Result<()> {
+                    let sinker = RedisSinker {
+                        cluster_node,
+                        conn,
+                        batch_size,
+                        now_db_id: -1,
+                        skipped_keys: Default::default(),
+                        meta_manager: meta_manager.clone(),
+                        base_sinker: BaseSinker::new(monitor.clone(), monitor_interval),
+                        data_marker: data_marker.clone(),
+                        key_parser: KeyParser::new()?,
+                        router: router.clone(),
+                    };
+                    Self::push_sinker(&mut sub_sinkers, sinker, &sinker_worker_metrics);
+                    Ok(())
+                };
                 if is_cluster {
-                    let nodes = RedisUtil::get_cluster_master_nodes(&mut conn)?;
-                    for node in nodes.iter() {
-                        if !node.is_master {
-                            continue;
-                        }
-
+                    for node in RedisUtil::get_cluster_master_nodes(&mut conn)? {
                         let new_url =
                             RedisUtil::replace_url_address(&url, &node.host, node.port.parse()?)?;
                         let conn = RedisUtil::create_redis_conn(&new_url, &connection_auth).await?;
-                        let sinker = RedisSinker {
-                            cluster_node: Some(node.clone()),
-                            conn,
-                            batch_size,
-                            now_db_id: -1,
-                            skipped_keys: Default::default(),
-                            meta_manager: meta_manager.clone(),
-                            base_sinker: BaseSinker::new(monitor.clone(), monitor_interval),
-                            data_marker: data_marker.clone(),
-                            key_parser: KeyParser::new()?,
-                            router: router.clone(),
-                        };
-                        Self::push_sinker(&mut sub_sinkers, sinker, &sinker_worker_metrics);
+                        add_sinker(conn, Some(node))?;
                     }
                 } else {
                     for _ in 0..parallel_size {
                         let conn = RedisUtil::create_redis_conn(&url, &connection_auth).await?;
-                        let sinker = RedisSinker {
-                            cluster_node: None,
-                            conn,
-                            batch_size,
-                            now_db_id: -1,
-                            skipped_keys: Default::default(),
-                            meta_manager: meta_manager.clone(),
-                            base_sinker: BaseSinker::new(monitor.clone(), monitor_interval),
-                            data_marker: data_marker.clone(),
-                            key_parser: KeyParser::new()?,
-                            router: router.clone(),
-                        };
-                        Self::push_sinker(&mut sub_sinkers, sinker, &sinker_worker_metrics);
+                        add_sinker(conn, None)?;
                     }
                 }
             }

@@ -5,7 +5,6 @@ use byteorder::{ByteOrder, LittleEndian, ReadBytesExt};
 use dt_common::error::DtError;
 use dt_common::meta::redis::redis_object::{RedisString, SetObject};
 
-use super::entry_parser::EntryParser;
 use crate::extractor::redis::{rdb::reader::rdb_reader::RdbReader, StreamReader};
 
 pub struct SetParser {}
@@ -14,14 +13,13 @@ impl SetParser {
     pub async fn load_from_buffer(
         reader: &mut RdbReader<'_>,
         key: RedisString,
-        parser: &mut EntryParser,
+        type_byte: u8,
     ) -> anyhow::Result<SetObject> {
         let mut obj = SetObject::new();
         obj.key = key;
 
-        let type_byte = parser.type_byte;
         match type_byte {
-            super::RDB_TYPE_SET => Self::read_str_set(&mut obj, reader, parser).await?,
+            super::RDB_TYPE_SET => Self::read_str_set(&mut obj, reader).await?,
             super::RDB_TYPE_SET_INTSET => Self::read_int_set(&mut obj, reader).await?,
             super::RDB_TYPE_SET_LISTPACK => obj.elements = reader.read_list_pack().await?,
             _ => {
@@ -37,9 +35,9 @@ impl SetParser {
     pub async fn read_str_set(
         obj: &mut SetObject,
         reader: &mut RdbReader<'_>,
-        parser: &mut EntryParser,
     ) -> anyhow::Result<()> {
-        while parser.take_member(reader) {
+        let size = reader.read_length().await? as usize;
+        for _i in 0..size {
             obj.elements.push(reader.read_string().await?);
         }
         Ok(())

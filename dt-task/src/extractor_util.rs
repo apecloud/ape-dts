@@ -137,6 +137,19 @@ impl ExtractorUtil {
 
         let filter = config.build_filter()?;
 
+        let rewriter = if let Some((method, threshold_mb)) = config.redis_snapshot_write() {
+            let target = &config.sinker_basic;
+            let mut conn =
+                RedisUtil::create_redis_conn(&target.url, &target.connection_auth).await?;
+            Some(EntryRewriter::new(
+                method,
+                threshold_mb,
+                RedisUtil::get_redis_version(&mut conn)?,
+            ))
+        } else {
+            None
+        };
+
         let extractor: Box<dyn Extractor + Send> = match extractor_config.to_owned() {
             ExtractorConfig::MysqlSnapshot {
                 url,
@@ -583,7 +596,6 @@ impl ExtractorUtil {
                 repl_port,
                 is_cluster,
             } => {
-                let rewriter = Self::redis_entry_rewriter(config).await?;
                 let mut conn = RedisUtil::create_redis_conn(&url, &connection_auth)
                     .await
                     .context("failed to create Redis extractor connection")?;
@@ -631,7 +643,7 @@ impl ExtractorUtil {
 
             ExtractorConfig::RedisSnapshotFile { file_path } => {
                 let extractor = RedisSnapshotFileExtractor {
-                    rewriter: Self::redis_entry_rewriter(config).await?,
+                    rewriter,
                     file_path,
                     filter,
                     base_extractor,
@@ -678,7 +690,7 @@ impl ExtractorUtil {
                 let is_cluster = RedisUtil::is_redis_cluster(&mut conn, is_cluster);
                 if is_cluster {
                     let extractor = RedisClusterPsyncExtractor {
-                        rewriter: None,
+                        rewriter,
                         url,
                         connection_auth,
                         repl_port,
@@ -696,7 +708,7 @@ impl ExtractorUtil {
                 }
 
                 let extractor = RedisPsyncExtractor {
-                    rewriter: None,
+                    rewriter,
                     conn: RedisClient::new(&url, &connection_auth).await?,
                     repl_id,
                     repl_offset,
@@ -727,7 +739,6 @@ impl ExtractorUtil {
                 heartbeat_key,
                 is_cluster,
             } => {
-                let rewriter = Self::redis_entry_rewriter(config).await?;
                 let mut conn = RedisUtil::create_redis_conn(&url, &connection_auth)
                     .await
                     .context("failed to create Redis extractor connection")?;
@@ -932,28 +943,6 @@ impl ExtractorUtil {
             )));
         }
         Ok(SqlUtil::unescape_by_db_type(&tokens[0], &DbType::Mssql))
-    }
-
-    async fn redis_entry_rewriter(config: &TaskConfig) -> anyhow::Result<Option<EntryRewriter>> {
-        let SinkerConfig::Redis {
-            url,
-            connection_auth,
-            method,
-            force_rewrite_threshold_mb,
-            ..
-        } = &config.sinker
-        else {
-            return Ok(None);
-        };
-        if !matches!(config.sinker_basic.sink_type, SinkType::Write) {
-            return Ok(None);
-        }
-        let mut conn = RedisUtil::create_redis_conn(url, connection_auth).await?;
-        Ok(Some(EntryRewriter {
-            method: method.parse()?,
-            force_rewrite_threshold_mb: *force_rewrite_threshold_mb,
-            target_version: RedisUtil::get_redis_version(&mut conn)?,
-        }))
     }
 }
 

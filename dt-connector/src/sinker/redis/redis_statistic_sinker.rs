@@ -38,14 +38,17 @@ impl Sinker for RedisStatisticSinker {
             if let DtData::Redis { entry } = &mut dt_item.dt_data {
                 match self.statistic_type {
                     RedisStatisticType::BigKey => {
-                        if entry.get_data_malloc_size() < self.data_size_threshold {
+                        let data_size = entry
+                            .rdb_value_size
+                            .unwrap_or_else(|| entry.get_data_malloc_size());
+                        if data_size < self.data_size_threshold {
                             continue;
                         }
                         let info = BigKeyInfo {
                             db_id: entry.db_id,
                             key_type: entry.get_type(),
                             key: entry.key.to_string(),
-                            data_size: entry.get_data_malloc_size(),
+                            data_size,
                         };
                         log_statistic!("{}", json!(info).to_string());
                     }

@@ -43,6 +43,7 @@ use crate::{
     filter::DtFilter,
     meta::{
         mongo::mongo_cdc_source::MongoCdcSource, mssql::mssql_connection_pool::MssqlConnectionPool,
+        redis::redis_write_method::RedisWriteMethod,
     },
     router::DtRouter,
     utils::task_util::TaskUtil,
@@ -267,6 +268,23 @@ impl TaskConfig {
             return Some(target);
         }
         self.checker_target()
+    }
+
+    pub fn redis_snapshot_write(&self) -> Option<(RedisWriteMethod, u64)> {
+        match (&self.extractor, &self.sinker_basic.sink_type, &self.sinker) {
+            (
+                ExtractorConfig::RedisSnapshot { .. }
+                | ExtractorConfig::RedisSnapshotFile { .. }
+                | ExtractorConfig::RedisSnapshotAndCdc { .. },
+                SinkType::Write,
+                SinkerConfig::Redis {
+                    method,
+                    force_rewrite_threshold_mb,
+                    ..
+                },
+            ) => Some((*method, *force_rewrite_threshold_mb)),
+            _ => None,
+        }
     }
 
     pub fn task_type(&self) -> Option<TaskType> {
@@ -1532,7 +1550,7 @@ mod tests {
 
     use super::{
         CheckMode, ConflictPolicyEnum, DbType, ExtractorConfig, ParallelType, RdbParallelType,
-        SinkerConfig, TaskConfig, TaskKind, TaskType,
+        RedisWriteMethod, SinkerConfig, TaskConfig, TaskKind, TaskType,
     };
     use crate::config::ini_loader::IniLoader;
     use crate::config::parallelizer_config::{
@@ -1582,6 +1600,7 @@ parallel_type={parallel_type}
         let ini = "[extractor]\ndb_type=redis\nextract_type=snapshot\nurl=redis://127.0.0.1:6380\n[sinker]\ndb_type=redis\nsink_type=check\nurl=redis://127.0.0.1:6390\nttl_tolerance_ms=250\n[checker]\n[parallelizer]\nparallel_type=redis\n";
         let config = load_task_config(ini).unwrap();
         assert!(config.task_type().unwrap().is_standalone_snapshot_check());
+        assert_eq!(config.redis_snapshot_write(), None);
         assert!(matches!(
             config.sinker,
             SinkerConfig::Redis {
@@ -1625,34 +1644,41 @@ parallel_type={parallel_type}
     }
 
     #[test]
-    fn redis_snapshot_force_rewrite_threshold() {
+    fn redis_snapshot_write_settings() {
         let ini = r#"[extractor]
 db_type=redis
 extract_type=snapshot
 url=redis://127.0.0.1:6379
+file_path=dump.rdb
 
 [parallelizer]
-parallel_type=redis
+parallel_type=snapshot
 
 [sinker]
 db_type=redis
 sink_type=write
 url=redis://127.0.0.1:6380
 "#;
-        for (setting, expected) in [
-            ("", 512),
-            ("force_rewrite_threshold_mb=0", 0),
-            ("force_rewrite_threshold_mb=10", 10),
+        for (extract_type, settings, expected) in [
+            ("snapshot", "", Some((RedisWriteMethod::Restore, 512))),
+            (
+                "snapshot_file",
+                "force_rewrite_threshold_mb=0",
+                Some((RedisWriteMethod::Restore, 0)),
+            ),
+            (
+                "snapshot_and_cdc",
+                "method=rewrite\nforce_rewrite_threshold_mb=10",
+                Some((RedisWriteMethod::Rewrite, 10)),
+            ),
+            ("cdc", "method=rewrite", None),
         ] {
-            let config = load_task_config(&format!("{ini}{setting}")).unwrap();
-            let SinkerConfig::Redis {
-                force_rewrite_threshold_mb,
-                ..
-            } = config.sinker
-            else {
-                panic!("expected redis sinker");
-            };
-            assert_eq!(force_rewrite_threshold_mb, expected, "{setting}");
+            let config = ini.replace(
+                "extract_type=snapshot",
+                &format!("extract_type={extract_type}"),
+            );
+            let config = load_task_config(&format!("{config}{settings}")).unwrap();
+            assert_eq!(config.redis_snapshot_write(), expected, "{extract_type}");
         }
         assert!(load_task_config(&format!("{ini}force_rewrite_threshold_mb=-1")).is_err());
     }

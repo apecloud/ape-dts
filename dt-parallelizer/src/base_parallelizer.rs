@@ -13,7 +13,7 @@ use dt_common::{
     meta::{
         dcl_meta::dcl_data::DclData,
         ddl_meta::ddl_data::DdlData,
-        dt_data::{DtData, DtItem},
+        dt_data::DtItem,
         dt_queue::{DtQueue, DtQueuePopError},
         row_data::RowData,
     },
@@ -59,10 +59,14 @@ impl BaseParallelizer {
         let mut data = Vec::new();
         let mut record_size_counter = Counter::new(0, 0);
         let rate_limited = self.has_sink_rate_limit();
+        // Bound the batch even when producers refill the queue while we drain.
         let available = buffer.len() + self.popped_data.len();
 
         // ddls and dmls should be drained separately
-        while let Some(item) = self.pop(buffer, &mut record_size_counter).await? {
+        for _ in 0..available {
+            let Some(item) = self.pop(buffer, &mut record_size_counter).await? else {
+                break;
+            };
             if data.first().is_some_and(|first: &DtItem| {
                 first.get_row_sql_type() != item.get_row_sql_type()
                     || first.data_origin_node != item.data_origin_node
@@ -75,13 +79,7 @@ impl BaseParallelizer {
                 self.popped_data.push_front(item);
                 break;
             }
-            // A single Redis snapshot key can keep refilling the queue while we drain.
-            let end_batch = data.len() + 1 >= available
-                && matches!(&item.dt_data, DtData::Redis { entry } if entry.is_base);
             data.push(item);
-            if end_batch {
-                break;
-            }
         }
 
         self.update_monitor(&record_size_counter).await;
@@ -357,6 +355,7 @@ mod tests {
     use async_mutex::Mutex;
     use dt_common::{
         config::limiter_config::RateLimiterConfig,
+        limiter::buffer_limiter::BufferLimiter,
         meta::{
             dt_data::{DtData, DtItem},
             dt_queue::DtQueue,
@@ -379,6 +378,29 @@ mod tests {
         let item = parallelizer.pop(&queue, &mut counter).await.unwrap();
 
         assert!(item.is_none());
+    }
+
+    #[tokio::test]
+    async fn drain_leaves_refills_for_the_next_batch() {
+        let mut parallelizer = BaseParallelizer::default();
+        let rate = RateLimiterConfig {
+            max_rps: 1,
+            max_mbps: 0,
+        };
+        let queue = DtQueue::new(2, 0, None, BufferLimiter::from_config(Some(&rate), None));
+        let item = || DtItem {
+            dt_data: DtData::Heartbeat {},
+            position: Position::None,
+            data_origin_node: String::new(),
+        };
+        queue.push(item()).await.unwrap();
+        queue.push(item()).await.unwrap();
+
+        // The second dequeue waits for its quota, letting the producer refill the queue.
+        let (batch, push) = tokio::join!(biased; parallelizer.drain(&queue), queue.push(item()));
+        push.unwrap();
+        assert_eq!(batch.unwrap().len(), 2);
+        assert_eq!(queue.len(), 1);
     }
 
     #[tokio::test]

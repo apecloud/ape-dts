@@ -14,7 +14,6 @@ use dt_common::{
         redis::{
             cluster_node::ClusterNode,
             command::{cmd_encoder::CmdEncoder, key_parser::KeyParser},
-            redis_entry::RedisEntry,
             redis_object::{RedisCmd, RedisString},
         },
         row_data::RowData,
@@ -61,22 +60,27 @@ impl Sinker for RedisSinker {
             let DtData::Redis { entry } = item.dt_data else {
                 continue;
             };
-            if entry.cmd.args.is_empty() {
+            let Some(name) = entry.cmd.args.first() else {
                 bail!(DtError::RedisCmdError(
                     "missing Redis write command".to_string()
                 ));
-            }
-            if Self::skip_expired_rewrite(&mut self.skipped_keys, &entry, || {
-                chrono::Utc::now().timestamp_millis()
-            }) {
-                continue;
+            };
+            if let Some(deadline) = entry.expire_at_ms {
+                if Self::skip_expired_rewrite(
+                    &mut self.skipped_keys,
+                    (entry.db_id, entry.key),
+                    name,
+                    deadline,
+                ) {
+                    continue;
+                }
             }
             // Confirm SELECT and the initial DEL before sending dependent commands.
-            if let Some(select) = self.select_db(&entry)? {
+            if let Some(select) = self.select_db(entry.db_id)? {
                 pending.push(select);
                 count += self.flush(&mut pending).await?;
             }
-            let reset = entry.is_base && entry.cmd.args[0] == b"DEL";
+            let reset = entry.is_base && name == b"DEL";
             pending.push(entry.cmd);
             if reset || pending.len() == limit {
                 count += self.flush(&mut pending).await?;
@@ -126,52 +130,49 @@ impl RedisSinker {
         Ok(count as u64)
     }
 
-    fn select_db(&mut self, entry: &RedisEntry) -> anyhow::Result<Option<RedisCmd>> {
+    fn select_db(&mut self, db_id: i64) -> anyhow::Result<Option<RedisCmd>> {
         let dst_db_id = if let Some(router) = &self.router {
             router
-                .forward::<String>(rid!(&entry.db_id.to_string()))?
+                .forward::<String>(rid!(&db_id.to_string()))?
                 .parse::<i64>()?
         } else {
-            entry.db_id
+            db_id
         };
 
-        if dst_db_id != self.now_db_id {
-            let db_id = &dst_db_id.to_string();
-            let args = vec!["SELECT", db_id];
-            let cmd = RedisCmd::from_str_args(&args);
-            self.now_db_id = dst_db_id;
-            return Ok(Some(cmd));
+        if dst_db_id == self.now_db_id {
+            return Ok(None);
         }
-        Ok(None)
+        self.now_db_id = dst_db_id;
+        Ok(Some(RedisCmd::from_str_args(&[
+            "SELECT",
+            &dst_db_id.to_string(),
+        ])))
     }
 
     // A snapshot may expire in the queue. Skip the entire rewrite only if it
     // hasn't started, even when other keys are interleaved across batches.
     fn skip_expired_rewrite(
         skipped: &mut HashSet<(i64, RedisString)>,
-        entry: &RedisEntry,
-        now_ms: impl Fn() -> i64,
+        key: (i64, RedisString),
+        command: &[u8],
+        deadline: i64,
     ) -> bool {
-        let Some(deadline) = entry.expire_at_ms else {
-            return false;
-        };
-        let key = || (entry.db_id, entry.key.clone());
-        match entry.cmd.args[0].as_slice() {
-            b"DEL" | b"set" if deadline <= now_ms() => {
-                skipped.insert(key());
+        match command {
+            b"DEL" | b"set" if deadline <= chrono::Utc::now().timestamp_millis() => {
+                skipped.insert(key);
                 true
             }
-            _ if skipped.is_empty() => false,
-            b"PEXPIREAT" => skipped.remove(&key()),
-            _ => skipped.contains(&key()),
+            b"PEXPIREAT" => skipped.remove(&key),
+            _ => skipped.contains(&key),
         }
     }
 
     /// Resolve only RDB RESTORE deadlines; incrementally replicated commands stay unchanged.
-    fn prepare_restore_ttl(cmd: &mut RedisCmd, now_ms: i64) -> anyhow::Result<bool> {
+    fn prepare_restore_ttl(cmd: &mut RedisCmd) -> anyhow::Result<bool> {
         let Some(deadline) = cmd.restore_expire_at_ms else {
             return Ok(true);
         };
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let remaining = deadline.saturating_sub(now_ms);
         if remaining <= 0 {
             let key = cmd
@@ -309,137 +310,100 @@ impl RedisSinker {
             return Ok(());
         }
 
-        let mut packed_cmds = Vec::new();
-        let mut is_tx = false;
-        let mut tx_wrapper_cmds = Vec::new();
-        if let Some(data_marker_cmd) = self.get_data_marker_cmd(&cmds[0]).await? {
-            let multi_cmd = RedisCmd::from_str_args(&["MULTI"]);
-            packed_cmds.extend_from_slice(&CmdEncoder::encode(&multi_cmd));
-            packed_cmds.extend_from_slice(&CmdEncoder::encode(&data_marker_cmd));
-            tx_wrapper_cmds.push(multi_cmd);
-            tx_wrapper_cmds.push(data_marker_cmd);
-            is_tx = true;
-        }
-
-        let mut active_indices = Vec::with_capacity(cmds.len());
-        for (index, cmd) in cmds.iter_mut().enumerate() {
-            if cmd.restore_expire_at_ms.is_some()
-                && !Self::prepare_restore_ttl(cmd, chrono::Utc::now().timestamp_millis())?
-            {
-                continue;
-            }
-            packed_cmds.extend_from_slice(&CmdEncoder::encode(cmd));
-            active_indices.push(index);
-        }
-        if active_indices.is_empty() {
+        let transaction = self.get_data_marker_cmd(&mut cmds[0]).await?.map(|marker| {
+            [
+                RedisCmd::from_str_args(&["MULTI"]),
+                marker,
+                RedisCmd::from_str_args(&["EXEC"]),
+            ]
+        });
+        let active = Self::prepare_batch(cmds, transaction.as_ref())?;
+        if active.is_empty() {
             return Ok(());
         }
 
-        if is_tx {
-            let exec_cmd = RedisCmd::from_str_args(&["EXEC"]);
-            packed_cmds.extend_from_slice(&CmdEncoder::encode(&exec_cmd));
-            tx_wrapper_cmds.push(exec_cmd);
+        let mut packed_cmds = Vec::new();
+        for cmd in &active {
+            CmdEncoder::encode_into(cmd, &mut packed_cmds);
         }
 
-        let count = active_indices.len() + if is_tx { 3 } else { 0 };
         let mut rts = LimitedQueue::new(1);
         let start_time = Instant::now();
-        let result = self.conn.req_packed_commands(&packed_cmds, 0, count);
+        let result = self.conn.req_packed_commands(&packed_cmds, 0, active.len());
         rts.push((start_time.elapsed().as_millis() as u64, 1));
         self.base_sinker.update_monitor_rt(&rts).await?;
 
-        match result {
-            Err(error) => {
-                bail!(error)
-            }
-
-            Ok(values) => {
-                for (i, v) in values.iter().enumerate() {
-                    if *v == Value::Okay {
-                        continue;
-                    }
-
-                    let cmd = if is_tx {
-                        match i {
-                            0 => &tx_wrapper_cmds[0],
-                            1 => &tx_wrapper_cmds[1],
-                            n if n == values.len() - 1 => &tx_wrapper_cmds[2],
-                            n => &cmds[active_indices[n - 2]],
-                        }
-                    } else {
-                        &cmds[active_indices[i]]
-                    };
-
-                    if is_tx && i == values.len() - 1 {
-                        if let Value::Array(replies) = v {
-                            for reply in replies {
-                                if let Value::ServerError(error) = reply {
-                                    bail!(DtError::RedisResultError(format!(
-                                        "Redis transaction failed: {error:?}"
-                                    )));
-                                }
-                            }
-                        }
-                    }
-                    match v {
-                        Value::ServerError(e) => {
-                            bail!(DtError::RedisResultError(format!(
-                                "sink failed, server error: [{:?}], result: [{:?}], cmd: [{}]",
-                                e, v, cmd
-                            )))
-                        }
-                        _ => {
-                            log_debug!("sink result: [{:?}], cmd: [{}]", v, cmd)
-                        }
-                    }
-                }
+        for (cmd, value) in active.into_iter().zip(result?) {
+            // EXEC can report a command failure inside an otherwise successful reply.
+            let value = value.extract_error().map_err(|error| {
+                DtError::RedisResultError(format!(
+                    "sink failed, server error: [{error}], cmd: [{}]",
+                    cmd.get_name()
+                ))
+            })?;
+            if value != Value::Okay {
+                log_debug!("sink result: [{:?}], cmd: [{}]", value, cmd.get_name());
             }
         }
         Ok(())
     }
 
-    async fn get_data_marker_cmd(&self, cmd: &RedisCmd) -> anyhow::Result<Option<RedisCmd>> {
-        if let Some(data_marker) = &self.data_marker {
-            let data_marker = data_marker.read().await;
-            let key = if let Some(node) = &self.cluster_node {
-                // the target Redis is a cluster node.
-                let mut cmd = cmd.clone();
-                cmd.parse_keys(&self.key_parser)?;
-                let hash_tag = if !cmd.keys.is_empty() {
-                    // find the hash_tag for the slot which cmd.keys[0] belongs to,
-                    // otherwise we may get: (error) CROSSSLOT Keys in request don't hash to the same slot
-                    let slot = KeyParser::calc_slot(cmd.keys[0].as_bytes());
-                    let missing_slot_error = DtError::RedisTopology(
-                        "A required Redis cluster slot has no master owner in the loaded topology"
-                            .to_string(),
-                    );
-                    node.slot_hash_tag_map
-                        .get(&slot)
-                        .or_dt_error(missing_slot_error)?
-                } else {
-                    // if the redis cmd has no key, find a hash_tag for any slot in current node
-                    let missing_slot_error = DtError::RedisTopology(
-                        "A required Redis cluster slot has no master owner in the loaded topology"
-                            .to_string(),
-                    );
-                    let (_, hash_tag) = node
-                        .slot_hash_tag_map
-                        .iter()
-                        .next()
-                        .or_dt_error(missing_slot_error)?;
-                    hash_tag
-                };
-                &format!("{}{{{}}}", data_marker.marker, hash_tag)
-            } else {
-                &data_marker.marker
-            };
-
-            let data_marker_cmd =
-                RedisCmd::from_str_args(&["SET", key, &data_marker.data_origin_node]);
-            log_debug!("data_marker_cmd: [{}] by cmd: [{}]", data_marker_cmd, cmd);
-            return Ok(Some(data_marker_cmd));
+    fn prepare_batch<'a>(
+        cmds: &'a mut [RedisCmd],
+        transaction: Option<&'a [RedisCmd; 3]>,
+    ) -> anyhow::Result<Vec<&'a RedisCmd>> {
+        let mut active = Vec::with_capacity(cmds.len() + transaction.map_or(0, |tx| tx.len()));
+        for cmd in cmds {
+            if !Self::prepare_restore_ttl(cmd)? {
+                continue;
+            }
+            if active.is_empty() {
+                if let Some([multi, marker, _]) = transaction {
+                    active.extend([multi, marker]);
+                }
+            }
+            active.push(&*cmd);
         }
-        Ok(None)
+        if let Some([_, _, exec]) = transaction {
+            if !active.is_empty() {
+                active.push(exec);
+            }
+        }
+        Ok(active)
+    }
+
+    async fn get_data_marker_cmd(&self, cmd: &mut RedisCmd) -> anyhow::Result<Option<RedisCmd>> {
+        let Some(data_marker) = &self.data_marker else {
+            return Ok(None);
+        };
+        // The marker must hash to the same slot as the command in MULTI.
+        let hash_tag = if let Some(node) = &self.cluster_node {
+            if cmd.keys.is_empty() {
+                cmd.parse_keys(&self.key_parser)?;
+            }
+            let hash_tag = match cmd.keys.first() {
+                Some(key) => node
+                    .slot_hash_tag_map
+                    .get(&KeyParser::calc_slot(key.as_bytes())),
+                None => node.slot_hash_tag_map.values().next(),
+            };
+            Some(
+                hash_tag.or_dt_error(DtError::RedisTopology(
+                    "A required Redis cluster slot has no master owner in the loaded topology"
+                        .to_string(),
+                ))?,
+            )
+        } else {
+            None
+        };
+        let data_marker = data_marker.read().await;
+        let key = match hash_tag {
+            Some(tag) => &format!("{}{{{}}}", data_marker.marker, tag),
+            None => &data_marker.marker,
+        };
+        let marker = RedisCmd::from_str_args(&["SET", key, &data_marker.data_origin_node]);
+        log_debug!("data_marker_cmd: [{}] by cmd: [{}]", marker, cmd.get_name());
+        Ok(Some(marker))
     }
 }
 
@@ -450,37 +414,62 @@ mod tests {
     #[test]
     fn rewrite_expiration_is_decided_once_per_key() {
         let mut skipped = HashSet::new();
-        for (db, cmd, now, skip) in [
-            (0, "DEL", 10, true),
-            (1, "DEL", 10, false),
-            (0, "rpush", 11, true),
-            (1, "rpush", 21, false),
-            (1, "PEXPIREAT", 21, false),
-            (0, "PEXPIREAT", 22, true),
-            (0, "set", 22, true),
-            (0, "PEXPIREAT", 22, true),
+        for (db, cmd, deadline, skip) in [
+            (0, "DEL", 0, true),
+            (1, "DEL", i64::MAX, false),
+            (0, "rpush", 0, true),
+            (1, "rpush", 0, false),
+            (1, "PEXPIREAT", 0, false),
+            (0, "PEXPIREAT", 0, true),
+            (0, "set", 0, true),
+            (0, "PEXPIREAT", 0, true),
         ] {
-            let mut entry = RedisEntry::new();
-            entry.db_id = db;
-            entry.key = String::from("k").into();
-            entry.expire_at_ms = Some(if db == 0 { 10 } else { 20 });
-            entry.cmd = RedisCmd::from_str_args(&[cmd, "k"]);
+            let key = (db, RedisString::from(String::from("k")));
             assert_eq!(
-                RedisSinker::skip_expired_rewrite(&mut skipped, &entry, || now),
-                skip
+                RedisSinker::skip_expired_rewrite(&mut skipped, key, cmd.as_bytes(), deadline),
+                skip,
+                "{db} {cmd}"
             );
         }
         assert!(skipped.is_empty());
     }
 
     #[test]
+    fn expired_restores_leave_no_command_or_empty_transaction() {
+        let transaction = [
+            RedisCmd::from_str_args(&["MULTI"]),
+            RedisCmd::from_str_args(&["SET", "marker", "node"]),
+            RedisCmd::from_str_args(&["EXEC"]),
+        ];
+        for (wrapper, expected) in [
+            (None, &["RPUSH"][..]),
+            (Some(&transaction), &["MULTI", "SET", "RPUSH", "EXEC"][..]),
+        ] {
+            let mut expired = RedisCmd::from_str_args(&["restore", "k", "0", "data"]);
+            expired.restore_expire_at_ms = Some(0);
+            let mut cmds = [expired, RedisCmd::from_str_args(&["RPUSH", "list", "v"])];
+            let batch = RedisSinker::prepare_batch(&mut cmds, wrapper).unwrap();
+            assert_eq!(
+                batch.iter().map(|cmd| cmd.get_name()).collect::<Vec<_>>(),
+                expected
+            );
+            assert!(RedisSinker::prepare_batch(&mut cmds[..1], wrapper)
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[test]
     fn only_snapshot_restore_uses_remaining_ttl_at_flush() {
         let mut cmd = RedisCmd::from_str_args(&["restore", "k", "0", "data"]);
-        assert!(RedisSinker::prepare_restore_ttl(&mut cmd, 100).unwrap());
+        assert!(RedisSinker::prepare_restore_ttl(&mut cmd).unwrap());
         assert_eq!(cmd.args[2], b"0");
-        cmd.restore_expire_at_ms = Some(120);
-        assert!(RedisSinker::prepare_restore_ttl(&mut cmd, 100).unwrap());
-        assert_eq!(cmd.args[2], b"20");
-        assert!(!RedisSinker::prepare_restore_ttl(&mut cmd, 120).unwrap());
+        let deadline = chrono::Utc::now().timestamp_millis() + 60_000;
+        cmd.restore_expire_at_ms = Some(deadline);
+        assert!(RedisSinker::prepare_restore_ttl(&mut cmd).unwrap());
+        let remaining = cmd.get_str_arg(2).parse::<i64>().unwrap();
+        assert!((deadline - chrono::Utc::now().timestamp_millis()..=60_000).contains(&remaining));
+        cmd.restore_expire_at_ms = Some(0);
+        assert!(!RedisSinker::prepare_restore_ttl(&mut cmd).unwrap());
     }
 }
