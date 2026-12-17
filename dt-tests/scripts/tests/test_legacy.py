@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 
 import yaml
@@ -63,6 +64,12 @@ def legacy_name(item, name):
         if name == prefix or name.startswith(prefix + "-"):
             return old + name[len(prefix):]
     return name
+
+
+def mongo_init_commands(script):
+    # Compare the same endpoints and replica set definitions across different error handling.
+    return re.findall(r'mongodb://[^"]+|(?:rs\.initiate|sh\.addShard|db\.adminCommand)\([^)]*\)',
+                      " ".join(script.split()))
 
 
 def legacy_suite(item):
@@ -136,7 +143,12 @@ class LegacyTests(CatalogTestCase):
                         expected = json.dumps(legacy[old])
                         for new, previous in LEGACY_NAMES.get(item["name"], {}).items():
                             expected = expected.replace(previous, new)
-                        self.assertEqual(json.loads(expected), spec)
+                        expected = json.loads(expected)
+                        if old.startswith("mongo-sharding-") and old.endswith("-init"):
+                            for service in (expected, spec):
+                                entrypoint = service["entrypoint"]
+                                entrypoint[-1] = mongo_init_commands(entrypoint[-1])
+                        self.assertEqual(expected, spec)
                     seen.add(old)
         self.assertEqual(seen, legacy.keys())
 

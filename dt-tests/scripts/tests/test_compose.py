@@ -1,3 +1,4 @@
+import subprocess
 from unittest.mock import patch
 
 from integration import compose
@@ -83,6 +84,36 @@ class ComposeTests(CatalogTestCase):
         self.assertEqual(services["db-config"]["ports"], ["37099:37019"])
         self.assertEqual(services["db-shard"]["ports"], ["37109:37018"])
         self.assertEqual(services["db-mongos"]["ports"], ["37188:37017"])
+
+    def test_mongo_shard_init_failures(self):
+        spec = self.cluster("mongo_sharding", "dst")
+        services = compose.render_cluster("db", "7.0", spec, self.images)
+        # Exercise the rendered shell without starting MongoDB or waiting for an election.
+        stub = """
+        sleep() { :; }
+        mongosh() {
+            if [[ "$1" == *"$failed_host"* && "$4" == *"$failed_command"* ]]; then
+                return 1
+            fi
+            return 0
+        }
+        """
+        for service, host, command in [
+            ("db-init", "db-shard:37018", "rs.initiate"),
+            ("db-init", "db-config:37019", "isWritablePrimary"),
+            ("db-init", "db-shard:37018", "isWritablePrimary"),
+            ("db-add-shard-init", "db-mongos:37017", "sh.addShard"),
+        ]:
+            with self.subTest(host=host, command=command):
+                script = services[service]["entrypoint"][-1].replace("$$", "$")
+                for failed_host in (host, "none"):
+                    result = subprocess.run(
+                        ["bash", "-c", stub + script], text=True, capture_output=True,
+                        env={"failed_host": failed_host, "failed_command": command},
+                    )
+                    self.assertEqual(result.returncode, int(failed_host == host), result.stderr)
+                    if failed_host == host and command == "isWritablePrimary":
+                        self.assertIn(f"{host} failed to elect a primary", result.stderr)
 
     def test_custom_accounts(self):
         password = 'p:a # "$value"'
