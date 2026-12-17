@@ -23,7 +23,7 @@ env:
 
 jobs:
   discover:
-    name: Discover integration suites
+    name: Discover
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.pull_request.title, 'chore:') == false
     runs-on: ubuntu-latest
     outputs:
@@ -42,7 +42,7 @@ jobs:
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   integration-test:
-    name: ${{ matrix.batch }} / ${{ matrix.suite }}
+    name: ${{ matrix.runner }}
     needs: discover
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -69,16 +69,10 @@ jobs:
           python-version: "3.12"
       - name: Install integration runner
         run: make -C dt-tests/scripts install
-      - name: Install the repository Rust toolchain before cache discovery
-        run: |
-          channel=$(python -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
-          # Some hosted runners have a partially installed toolchain in ~/.rustup.
-          export RUSTUP_HOME="$RUNNER_TEMP/ape-dts-rustup"
-          export RUSTUP_TOOLCHAIN="$channel"
-          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
-          echo "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN" >> "$GITHUB_ENV"
-          rustup toolchain install "$channel" --profile minimal --no-self-update
-          rustc -vV
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
         with:
@@ -87,19 +81,56 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - name: Run integration test suite
+      - name: Run integration test suites
         working-directory: dt-tests/scripts
         env:
-          BATCH: ${{ matrix.batch }}
-          SUITE: ${{ matrix.suite }}
-        run: .venv/bin/python integration_test.py run "$BATCH" --suite "$SUITE" --run-dir ci
+          SUITE_RUNNER: ${{ matrix.runner }}
+        run: .venv/bin/python integration_test.py run "$SUITE_RUNNER" --run-dir ci --keep-going
 
-      - name: Upload suite logs and results
+      - name: Upload suite logs
+        id: logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: integration-logs-${{ matrix.batch }}-${{ matrix.suite }}
-          path: |
-            dt-tests/runs/ci/${{ matrix.batch }}/${{ matrix.suite }}/logs
-            dt-tests/runs/ci/${{ matrix.batch }}/${{ matrix.suite }}/results
+          name: integration-logs-${{ matrix.runner }}
+          path: dt-tests/runs/ci/${{ matrix.runner }}/*/logs/
           if-no-files-found: ignore
+
+      - name: Save log artifact ID for the summary
+        if: always() && steps.logs.outputs.artifact-id != ''
+        env:
+          SUITE_RUNNER: ${{ matrix.runner }}
+          LOG_ID: ${{ steps.logs.outputs.artifact-id }}
+        run: echo "$LOG_ID" > "dt-tests/runs/ci/$SUITE_RUNNER/logs-id"
+
+      - name: Upload suite results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-results-${{ matrix.runner }}
+          # Preserve the runner and suite directories when merging reports.
+          path: |
+            dt-tests/runs/ci/*/*/results/summary.json
+            dt-tests/runs/ci/*/logs-id
+          if-no-files-found: ignore
+
+  summary:
+    name: Summary
+    needs: [discover, integration-test]
+    if: ${{ !cancelled() && needs.discover.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: integration-results-*
+          merge-multiple: true
+          path: dt-tests/runs/ci
+      - name: Summarize integration tests
+        working-directory: dt-tests/scripts
+        run: |
+          make install
+          .venv/bin/python integration_test.py ci-summary --run-dir ci >> "$GITHUB_STEP_SUMMARY"

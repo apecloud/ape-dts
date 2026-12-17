@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from integration import cli, compose, paths, suites
-from integration.config import load_mapping
+from integration.config import load_runners, load_topologies
 
 
 def run_cli(*args):
@@ -15,14 +15,13 @@ def run_cli(*args):
 class CatalogTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.batch_config = load_mapping(paths.SCRIPTS / "test_suites.yaml")
-        cls.topologies = load_mapping(paths.SCRIPTS / "topologies.yaml")
-        cls.images = load_mapping(paths.SCRIPTS / "images.yaml")
+        cls.suite_lists = load_runners(paths.SCRIPTS / "test_suites.yaml").suites
+        cls.topologies, cls.images = load_topologies(paths.TOPOLOGIES)
 
     def cluster(self, topology, role):
         return self.topologies[topology]["clusters"][role]
 
-    def render(self, batch, name=None):
-        selected = suites.select_suites([batch], self.batch_config, name)
+    def render(self, runner, name=None):
+        selected = suites.select_suites([runner], self.suite_lists, name)
         self.assertEqual(len(selected), 1)
         return compose.render_suite(selected[0].config, self.topologies, self.images)

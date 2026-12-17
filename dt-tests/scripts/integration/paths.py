@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
+TOPOLOGIES = SCRIPTS / "topologies.yaml"
 DT_TESTS = SCRIPTS.parent
 ROOT = DT_TESTS.parent
 FIXTURES = DT_TESTS / "tests"
@@ -16,15 +17,15 @@ def directory_name(value):
     return value
 
 
-def compose_path(run, batch, name):
-    relative = Path(directory_name(batch)) / directory_name(name) / "docker-compose.yml"
+def compose_path(run, runner, name):
+    relative = Path(directory_name(runner)) / directory_name(name) / "docker-compose.yml"
     if run is None:
         # Never guess which saved environment the user means.
         matches = sorted(d.name for d in RUNS.glob("*") if (d / relative).is_file())
         if not matches:
-            raise ValueError(f"no saved Compose file for {batch} / {name}")
+            raise ValueError(f"no saved Compose file for {runner} / {name}")
         if len(matches) > 1:
-            raise ValueError(f"multiple runs for {batch} / {name}, specify --run-dir from {', '.join(matches)}")
+            raise ValueError(f"multiple runs for {runner} / {name}, specify --run-dir from {', '.join(matches)}")
         run = matches[0]
     path = RUNS / directory_name(run) / relative
     if path.resolve() != path:

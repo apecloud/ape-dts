@@ -32,7 +32,7 @@ class ComposeTests(CatalogTestCase):
                     self.render("mysql_to_mysql_check")
         with patch.dict(self.cluster("mysql_to_clickhouse", "dst"), tls=True):
             with self.assertRaisesRegex(ValueError, "does not support TLS"):
-                self.render("mysql_to_clickhouse")
+                self.render("mysql_to_kafka_clickhouse_redis_tidb", "mysql_8_0_to_clickhouse_24_10")
         images = {"postgres": {"17": {"default": "postgres:17"}}}
         with self.assertRaisesRegex(ValueError, "no image.*tls"):
             pg = dict(self.cluster("pg_to_pg", "src"), tls=True, ports={"postgres": 15433})
@@ -124,4 +124,4 @@ class ComposeTests(CatalogTestCase):
         ports = dict(redis["ports"], node2={"client": 26000})
         with patch.dict(redis, ports=ports):
             with self.assertRaisesRegex(ValueError, "client and bus"):
-                self.render("redis_to_redis_check", "redis_7_0_cluster_to_redis_7_0_cluster_check")
+                self.render("redis_to_redis_check_tls", "redis_7_0_cluster_to_redis_7_0_cluster_check")

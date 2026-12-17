@@ -4,10 +4,18 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import time
 
+from . import console
 from .config import load_mapping
 from .paths import FIXTURES
+
+RETRIES = 3
+
+
+class ReadinessError(ValueError):
+    """A service failed initialization or missed the readiness deadline."""
 
 
 def host_ip():
@@ -28,7 +36,7 @@ def pending_services(services, containers):
         state = container["State"]
         if state == "exited":
             if not name.endswith("-init") or container["ExitCode"] != 0:
-                raise ValueError(f"{name} exited with code {container['ExitCode']}")
+                raise ReadinessError(f"{name} exited with code {container['ExitCode']}")
             pending.discard(name)
         elif state == "running" and not name.endswith("-init"):
             if "healthcheck" not in services[name] or container.get("Health") == "healthy":
@@ -36,7 +44,34 @@ def pending_services(services, containers):
     return pending
 
 
+def wait_ready(compose, services, timeout):
+    # Compose --wait cannot distinguish all our one-shot initializers from servers.
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            output = compose("ps", "--all", "--format", "json").stdout
+        except subprocess.CalledProcessError as exc:
+            # ps JSON includes container commands, which can contain credentials.
+            reason = f"docker compose ps failed (exit {exc.returncode})"
+            if exc.stderr:
+                reason += f": {exc.stderr.strip()}"
+            raise ReadinessError(reason) from exc
+        if output.lstrip().startswith("["):
+            containers = json.loads(output)
+        else:
+            containers = [json.loads(line) for line in output.splitlines() if line.strip()]
+        pending = pending_services(services, containers)
+        if not pending:
+            console.status(f"🐳 Ready: {', '.join(services)}", console.GREEN)
+            return
+        if time.monotonic() >= deadline:
+            raise ReadinessError(f"timed out waiting for {', '.join(sorted(pending))}")
+        time.sleep(1)
+
+
 def manage(action, path, timeout, log_tail=200):
+    if action not in ("up", "down", "wait", "logs"):
+        raise ValueError(f"unknown Compose action: {action}")
     document = load_mapping(path)
     project, services = document.get("name"), document.get("services")
     if not isinstance(project, str) or not project or not isinstance(services, dict) or not services:
@@ -47,42 +82,56 @@ def manage(action, path, timeout, log_tail=200):
     ):
         env["DT_IT_HOST_IP"] = host_ip()
 
-    def compose(*args, capture=False):
+    logs = path.parent / "logs"
+    logs.mkdir(exist_ok=True)
+    command = ["docker", "compose", "--env-file", str(FIXTURES / ".env"),
+               "-p", project, "-f", path.name]
+
+    def compose(*args):
         return subprocess.run(
-            ["docker", "compose", "--env-file", str(FIXTURES / ".env"),
-             "-p", project, "-f", path.name, *args],
-            cwd=path.parent,
-            env=env,
-            text=True,
-            check=True,
-            stdout=subprocess.PIPE if capture else None,
-        ).stdout
+            [*command, *args], cwd=path.parent, env=env, text=True, errors="replace",
+            check=True, capture_output=True,
+        )
 
-    print(f"Compose project {project}", flush=True)
-    if action == "down":
-        compose("down", "-v")
-        return
-
+    if action == "wait":
+        return wait_ready(compose, services, timeout)
     if action == "logs":
-        output = compose("logs", "--no-color", "--tail", str(log_tail), capture=True)
-        (path.parent / "logs").mkdir(exist_ok=True)
-        (path.parent / "logs/docker.log").write_text(output, encoding="utf-8")
-        print(output, end="")
+        try:
+            output = compose("logs", "--no-color", "--tail", str(log_tail)).stdout
+        except subprocess.CalledProcessError as exc:
+            if exc.stderr:
+                print(exc.stderr, file=sys.stderr, flush=True)
+            raise
+        (logs / "docker.log").write_text(output, encoding="utf-8")
+        print(output, end="", flush=True)
         return
-    if action == "up":
-        compose("up", "-d", "--quiet-pull")
-    # Compose --wait cannot distinguish all our one-shot initializers from servers.
-    deadline = time.monotonic() + timeout
-    while True:
-        output = compose("ps", "--all", "--format", "json", capture=True)
-        if output.lstrip().startswith("["):
-            containers = json.loads(output)
-        else:
-            containers = [json.loads(line) for line in output.splitlines() if line.strip()]
-        pending = pending_services(services, containers)
-        if not pending:
-            print(f"Ready: {', '.join(services)}")
+
+    args = ("up", "-d", "--quiet-pull") if action == "up" else ("down", "-v")
+    log = logs / "compose.log"
+
+    def record(message):
+        with log.open("a", encoding="utf-8") as stream:
+            print(message.rstrip(), file=stream)
+
+    for attempt in range(RETRIES + 1):
+        try:
+            result = compose(*args)
+            record(f"$ docker compose {' '.join(args)}\n{result.stdout}{result.stderr}")
+            if action == "up":
+                wait_ready(compose, services, timeout)
+            else:
+                console.status("🧹 Services and volumes removed", console.GREEN)
             return
-        if time.monotonic() >= deadline:
-            raise ValueError(f"timed out waiting for {', '.join(sorted(pending))}")
-        time.sleep(1)
+        except (subprocess.CalledProcessError, ReadinessError) as exc:
+            if isinstance(exc, subprocess.CalledProcessError):
+                reason = f"docker compose {action} failed (exit {exc.returncode})"
+                details = (exc.stdout or "") + (exc.stderr or "")
+            else:
+                reason, details = str(exc), ""
+            record(f"{action} attempt {attempt + 1}: {reason}\n{details}")
+            if attempt == RETRIES:
+                if details:
+                    print(details, file=sys.stderr, flush=True)
+                raise ValueError(f"{reason} after {RETRIES} retries (see {log})") from exc
+            console.status(f"⚠️  {reason} · retry {attempt + 1}/{RETRIES}", console.YELLOW)
+            time.sleep(attempt + 1)

@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 
-from . import docker
+from . import console, docker
 from .paths import ROOT
 
 RUN_DIR = "APE_DTS_INTEGRATION_TEST_RUN_DIR"
@@ -27,6 +27,8 @@ def list_cases(expression):
 def run_nextest(directory, expression, args):
     command = nextest_command("run", expression)
     command.extend(["--test-threads", "1", "--no-tests", "fail"])
+    command.extend(["--cargo-quiet", "--status-level", "pass",
+                    "--color", "always" if console.use_color(sys.stdout) else "never"])
     if args.no_fail_fast:
         command.append("--no-fail-fast")
     if args.show_test_output:
@@ -43,8 +45,7 @@ def run_nextest(directory, expression, args):
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
             try:
                 for line in process.stdout:
-                    log.write(line)
-                    print(line, end="", flush=True)
+                    console.nextest_line(line, log)
                 if process.wait():
                     raise subprocess.CalledProcessError(process.returncode, command)
             finally:
@@ -58,6 +59,7 @@ def execute_suite(path, expression, has_services, args):
         (directory / name).mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
     start_services = has_services and args.action == "run"
+    failure = None
     result = {"status": "failed", "stage": "up" if start_services else "test"}
     try:
         if start_services:
@@ -65,12 +67,15 @@ def execute_suite(path, expression, has_services, args):
         result["stage"] = "test"
         run_nextest(directory, expression, args)
         result["status"] = "passed"
-    except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt):
+    except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as exc:
+        failure = str(exc) or type(exc).__name__
+        console.status(f"❌ Suite failed during {result['stage']} · {directory / 'logs'}", console.RED)
         if has_services:
             try:
+                console.status(f"📋 Container logs (last {args.log_tail} lines per service)")
                 docker.manage("logs", path, args.timeout, args.log_tail)
             except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-                print(f"Could not collect container logs: {exc}", file=sys.stderr)
+                console.status(f"⚠️  Could not collect container logs: {exc}", console.YELLOW)
         raise
     finally:
         try:
@@ -78,7 +83,10 @@ def execute_suite(path, expression, has_services, args):
                 docker.manage("down", path, args.timeout)
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             result.update(status="failed", stage="down")
-            raise CleanupError(f"failed to stop services: {exc}") from exc
+            message = f"failed to stop services: {exc}"
+            if failure:
+                message = f"{failure}\n{message}"
+            raise CleanupError(message) from exc
         finally:
             result["duration_seconds"] = round(time.monotonic() - start, 3)
             (directory / "results/summary.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

@@ -1,11 +1,10 @@
 import json
 import subprocess
-from unittest.mock import patch
 
 import yaml
 
 from integration import compose, paths
-from integration.config import load_catalog
+from integration.config import convert_legacy_deployments
 from tests.support import CatalogTestCase
 
 # Old Compose service prefixes, used solely for comparing the original fixtures.
@@ -66,6 +65,26 @@ def legacy_name(item, name):
     return name
 
 
+def legacy_suite(item):
+    """Map each versioned fixture to the shell script independently of CI grouping."""
+    name = item["name"]
+    if name.startswith("mock_test_"):
+        return name.split("_to_")[0] + ("_3_4" if name.startswith("mock_test_pg") else "")
+    engine = name.split("_")[0]
+    if name.endswith(("_tls", "_tls_cdc")):
+        return f"{engine}_to_{engine}_tls" if engine in ("redis", "mongo") else "tls"
+    for suffix in ("check", "precheck", "case_sensitive", "graph", "rebloom", "rejson", "lua"):
+        if name.removesuffix("_with_meta").endswith("_" + suffix):
+            return f"{engine}_to_{engine}_{suffix}"
+    if engine == "redis":
+        versions = set(item["versions"].values())
+        suffix = versions.pop().replace(".", "_") if len(versions) == 1 else "cross_version"
+        return "redis_to_redis_" + suffix
+    if item.get("topology", "").startswith(("mysql_to_", "pg_to_")):
+        return item["topology"]
+    return "no_services" if name == "no_services" else f"{engine}_to_{engine}"
+
+
 class LegacyTests(CatalogTestCase):
     def test_shell_suite_service_lists(self):
         output = subprocess.check_output(
@@ -78,19 +97,11 @@ class LegacyTests(CatalogTestCase):
             if line.startswith("  services:")
         }
         self.assertTrue(suites)
-        suite_items = dict(self.batch_config)
-        # MySQL 5.7 with a metadata server is only a Compose fixture.
-        suite_items["mysql_to_mysql"] = [
-            item for item in self.batch_config["mysql_to_mysql"]
-            if item["name"] != "mysql_5_7_to_mysql_5_7_with_meta"
-        ]
-        # The shell runner still has one suite per version for these batches.
-        for batch, suffix in [("mock_test_mysql", ""), ("mock_test_pg", "_3_4"), ("redis_to_redis", "")]:
-            for item in suite_items.pop(batch):
-                versions = set(item["versions"].values())
-                self.assertEqual(len(versions), 1, item["name"])
-                version = versions.pop().replace(".", "_")
-                suite_items.setdefault(f"{batch}_{version}{suffix}", []).append(item)
+        suite_items = {}
+        for items in self.suite_lists.values():
+            for item in items:
+                if "cases" in item:
+                    suite_items.setdefault(legacy_suite(item), []).append(item)
 
         for suite, names in suites.items():
             with self.subTest(suite=suite):
@@ -106,16 +117,16 @@ class LegacyTests(CatalogTestCase):
     def test_all_legacy_services(self):
         path = paths.DT_TESTS / "docker-compose.integration.yml"
         legacy = yaml.safe_load(path.read_text())["services"]
-        # Batches now select the services previously gated by Compose profiles.
+        # Runners now select the services previously gated by Compose profiles.
         for spec in legacy.values():
             spec.pop("profiles", None)
         seen = set()
-        for batch, items in self.batch_config.items():
+        for runner, items in self.suite_lists.items():
             for item in items:
                 services = compose.render_suite(item, self.topologies, self.images)
                 for name, spec in services.items():
                     old = legacy_name(item, name)
-                    with self.subTest(batch=batch, item=item["name"], service=name):
+                    with self.subTest(runner=runner, item=item["name"], service=name):
                         expected = json.dumps(legacy[old])
                         for new, previous in LEGACY_NAMES.get(item["name"], {}).items():
                             expected = expected.replace(previous, new)
@@ -137,23 +148,21 @@ class LegacyTests(CatalogTestCase):
 
     def test_flat_topology_catalog(self):
         flat = {"postgres-src": {"template": "postgres", "port": 5433}}
-        batches = {"old": [{"topology": "postgres-src", "version": "13"}], "empty": []}
-        with patch("integration.config.load_mapping", return_value=flat):
-            topologies, converted = load_catalog("legacy.yaml", batches)
+        runners = {"old": [{"topology": "postgres-src", "version": "13"}], "empty": []}
+        topologies, converted = convert_legacy_deployments(flat, runners)
         self.assertEqual(compose.render_suite(converted["empty"][0], topologies, self.images), {})
         services = compose.render_suite(converted["old"][0], topologies, self.images)
         self.assertEqual(services["postgres-src"], self.render("pg_to_pg_check")["postgres-src"])
 
-    def test_legacy_cluster_batch(self):
+    def test_legacy_cluster_runner(self):
         old = [
             {"topology": "postgres-src", "version": "13"},
             {"topology": "postgres-dst", "version": "17"},
         ]
         new = [{"topology": "pg_to_pg", "versions": {"src": "13", "dst": "17"}}]
         clusters = {spec["name"]: spec for spec in self.topologies["pg_to_pg"]["clusters"].values()}
-        with patch("integration.config.load_mapping", return_value=clusters):
-            topologies, batches = load_catalog("legacy.yaml", {"old": old})
+        topologies, runners = convert_legacy_deployments(clusters, {"old": old})
         self.assertEqual(
-            compose.render_suite(batches["old"][0], topologies, self.images),
+            compose.render_suite(runners["old"][0], topologies, self.images),
             compose.render_suite(new[0], self.topologies, self.images),
         )

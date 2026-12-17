@@ -1,484 +1,282 @@
-# English | [中文](README_ZH.md)
+# ApeDTS integration tests
 
-# Run tests
-```rust
-#[tokio::test]
-#[serial]
-async fn cdc_basic_test() {
-    TestBase::run_cdc_test("mysql_to_mysql/cdc/basic_test", 3000, 2000).await;
-}
-```
+[中文](README_ZH.md) · [Commands](#commands) · [Run directories](#run-directories) · [Custom suites](#custom-suites) · [Legacy](#legacy)
 
-```
-cargo test --package dt-tests --test integration_test -- mysql_to_mysql::cdc_tests::test::cdc_basic_test --nocapture 
-```
+## Quick start
 
-- A test contains: 
-  - task_config.ini
-  - src_prepare.sql
-  - dst_prepare.sql
-  - src_test.sql
-  - dst_test.sql
-  - Notes for `*.sql` test files:
-    - Multi-statement SQL must be terminated with `;` (the runner splits statements by `;`).
-    - Avoid `--` inside string/JSON literals (the runner strips inline `-- ...`).
+Start at the repository root with Python 3.10+, Make, venv and pip (or uv).
+Database tests also require Docker Compose v2, the [repository Rust toolchain](../rust-toolchain.toml)
+and cargo-nextest. Help only needs the Python standard library.
 
-- Steps for running a test: 
-  - 1, execute src_prepare.sql in source database.
-  - 2, execute dst_prepare.sql in target database.
-  - 3, start data sync task.
-  - 4, sleep some milliseconds for task initialization (start_millis, you may change it based on source/target performance).
-  - 5, execute src_test.sql in source database.
-  - 6, execute dst_test.sql (if exists) in target database.
-  - 7, sleep some milliseconds for data sync (parse_millis, change it if needed).
-  - 8, compare data of source and target.
-
-# Config
-- The full local test matrix is configured in `./tests/.env`.
-- `./scripts/run-integration-tests.sh` uses `./tests/.env` plus `./docker-compose.integration.yml` by default.
-- `./docker-compose.integration.yml` keeps fixed ports and aligns with the existing local env conventions.
-- Local overrides can stay in `./tests/.env.local`.
-- task_config.ini files reference these env keys directly.
-
-```
-[extractor]
-url={mysql_extractor_url}
-
-[sinker]
-url={mysql_sinker_url}
-```
-
-## Run integration tests with Python
-
-Use Python 3.10+ with venv and pip (or uv). Service management requires Docker
-Compose v2. Listing or running Rust tests requires Cargo and cargo-nextest.
-From the repository root, this example runs only the standalone Redis 7.0 suite.
+This example runs the standalone Redis 7.0 suite. Check that host ports 6380 and 6390 are free.
 
 ```bash
 cd dt-tests/scripts
+python3 integration_test.py help
 make install
-py=.venv/bin/python
-batch=redis_to_redis
+source .venv/bin/activate
+make check
+
+python integration_test.py list-runners --json
+python integration_test.py list-suites redis_to_redis
+python integration_test.py run redis_to_redis --suite redis_7_0_to_redis_7_0 --run-dir demo
+python integration_test.py ci-summary redis_to_redis --suite redis_7_0_to_redis_7_0 --run-dir demo
+```
+
+`make install` creates `dt-tests/scripts/.venv` and installs dependencies. `make check` verifies
+Python, dependencies and all configurations. `make test` runs only the Python unit tests.
+The remaining Python examples assume an activated virtual environment in `dt-tests/scripts/`.
+
+A **runner** executes its **suites** in order. Each suite selects a topology, a version for each
+cluster and nextest filters. Omitting `--suite` runs all enabled suites in that runner.
+For example, `python integration_test.py run mock_test_mysql` tests MySQL 5.7 and then 8.0.
+
+## Commands
+
+Use `python integration_test.py COMMAND [RUNNER ...] [OPTIONS]`. You can also specify a runner
+with `--runner NAME`. Use `--suite` to narrow a single runner. See `help COMMAND` or
+`COMMAND --help` for examples.
+
+| Command | What it does |
+| --- | --- |
+| `help [COMMAND]` | Show all commands or the usage, options and examples for one command. |
+| `list-runners` | List runners with enabled tests, their suites and filters. Add `--json` for an array of names. |
+| `list-suites RUNNER` | List runnable suites in a runner. Supports `--json`. |
+| `list [RUNNER]` | List all runners and descriptions. Select a runner to inspect topologies, ports, TLS and links, including disabled and environment-only suites. |
+| `filter RUNNER` | Print the selected nextest filters joined by OR without compiling. |
+| `list-cases RUNNER` | List matching Rust tests with nextest. May compile the binary. Starts no services. |
+| `validate [RUNNER]` | Check Compose and task rendering in memory. Defaults to all configured suites. |
+| `render` | Print one Compose document to stdout. Select by runner, suite name or `--topo`. |
+| `generate [RUNNER]` | Write Compose and task INIs without starting Docker. Defaults to all environments and skips service-free suites. |
+| `run RUNNER ...` | Generate, start, wait, test serially and clean up each suite. `run all` selects every enabled suite. |
+| `up RUNNER` | Generate and start one suite. Wait for readiness and leave services running. |
+| `wait RUNNER` | Recheck service health and initialization. |
+| `test RUNNER` | Test a running suite using saved INIs. Leave services running. |
+| `logs RUNNER` | Print and save container logs. `--log-tail` defaults to 200 lines per service. |
+| `down RUNNER` | Run `docker compose down -v` on a saved project. Remove containers, the network and volumes while keeping the run directory. |
+| `ci-matrix` | Print the GitHub Actions runner matrix as JSON. |
+| `ci-summary --run-dir ID` | Print a Markdown tree of saved results. Select the same runner and suite as the run to avoid missing entries. |
+
+### Preview and generate files
+
+Several suites can share a topology. Use `--topo` to look up a topology explicitly and
+`--suite` to resolve ambiguity. Use `render` to inspect the document. Use `generate` to
+create a runnable file with bind mounts adjusted for its output directory.
+
+```bash
+python integration_test.py help render
+python integration_test.py list redis_to_redis --suite redis_7_0_to_redis_7_0
+python integration_test.py render --topo pg_star
+python integration_test.py render redis_4_0_to_redis_7_0
+python integration_test.py generate redis_to_redis --suite redis_7_0_to_redis_7_0 --run-dir preview
+docker compose -f ../runs/preview/redis_to_redis/redis_7_0_to_redis_7_0/docker-compose.yml config --quiet
+```
+
+### Debug a running suite
+
+Use the same runner, suite and run ID throughout. `up` already waits for readiness
+(default 120 seconds). Use `wait` to check again. Run `down` even after a failed start.
+If Redis Cluster nodes cannot reach the host, set `DT_IT_HOST_IP` to a host IPv4 address
+reachable from the containers before startup.
+
+```bash
+runner=redis_to_redis
 suite=redis_7_0_to_redis_7_0
-
-"$py" integration_test.py list-batches
-"$py" integration_test.py list-suites "$batch" --json
-"$py" integration_test.py list "$batch" --suite "$suite"
-"$py" integration_test.py list-cases "$batch" --suite "$suite"
-"$py" integration_test.py run "$batch" --suite "$suite" --run-dir local-70
+python integration_test.py up "$runner" --suite "$suite" --run-dir debug --timeout 180
+python integration_test.py wait "$runner" --suite "$suite" --run-dir debug
+python integration_test.py test "$runner" --suite "$suite" --run-dir debug --show-test-output
+python integration_test.py logs "$runner" --suite "$suite" --run-dir debug --log-tail 50
+python integration_test.py down "$runner" --suite "$suite" --run-dir debug
 ```
 
-`list-batches` and `list-suites` show runnable batches and suites. Both support `--json`,
-with aliases `--list-batches-json` and `--list-suites-json --batch <name>`.
-Suites without `cases` or with `enabled: false` remain available for manual setup and
-inspection via `list`. Use `list-cases` to list matching nextest tests without
-starting services. Use `filter` to print just the filter expression.
-
-`run` generates configs, starts services, waits for readiness, sets the suite
-directory, runs nextest serially and removes containers and volumes. It collects
-Docker logs on startup or test failure. Suites without services run nextest directly.
-Pass multiple batch names or omit `--suite` to run suites in order, cleaning up
-between suites. A cleanup failure stops the run even with `--keep-going`. Use `run all` to explicitly select all enabled suites.
-
-- `--keep-going` continues with later suites after a failure while retaining a failing exit status.
-- `--no-fail-fast` continues within the current suite. `--show-test-output` prints successful test output too.
-- `run --keep-docker` preserves the environment and requires a single suite.
-
-For debugging, `up` already waits for readiness. Use `wait` to check again.
-`test` reuses saved configurations and leaves services running. Finish with
-`down` in the same run directory.
+To run one Rust test, use this command after `up` and before `down`.
+`run` and `test` set `APE_DTS_INTEGRATION_TEST_RUN_DIR` automatically. When invoking Cargo
+directly, set it to the **absolute directory of one suite**.
 
 ```bash
-"$py" integration_test.py up "$batch" --suite "$suite" --run-dir debug-70
-"$py" integration_test.py wait "$batch" --suite "$suite" --run-dir debug-70
-"$py" integration_test.py test "$batch" --suite "$suite" --run-dir debug-70
-"$py" integration_test.py logs "$batch" --suite "$suite" --run-dir debug-70 --log-tail 50
-"$py" integration_test.py down "$batch" --suite "$suite" --run-dir debug-70
+APE_DTS_INTEGRATION_TEST_RUN_DIR="$(cd .. && pwd)/runs/debug/redis_to_redis/redis_7_0_to_redis_7_0" \
+  cargo test -p dt-tests --test integration_test -- \
+  --exact redis_to_redis::cdc_7_0_tests::test::cdc_basic_test --nocapture
 ```
 
-### GitHub Actions suite discovery
+- `run --keep-docker` preserves one suite for inspection. Retry with `test` and finish with `down`.
+- `run --keep-going` continues after a failure and returns a failing exit status. Cleanup failure always stops the run to avoid port conflicts.
+- Both `run` and `test` support `--no-fail-fast` to finish the current suite and `--show-test-output` to include output from passing tests.
 
-The [integration workflow](../.github/workflows/integration-tests.yml) discovers
-suites from [test_suites.yaml](scripts/test_suites.yaml) at runtime. Each top-level
-key is a suite batch. Each enabled suite with `cases` gets a separate runner and a
-`batch / suite` check. Suites can run in parallel, including those in the same batch.
-Each suite removes its containers and uploads its own logs and results.
+The console shows each test result and a short status for startup and cleanup. On failure, check
+the failed step and the logs below. Set `NO_COLOR=1` to disable colors in terminals and GitHub Actions.
 
-Edit the suite catalog to change the matrix. Preview it from `dt-tests/scripts/`
-with `.venv/bin/python integration_test.py ci-matrix`. The optional per-suite
-boolean `ci.classic_docker_image_store` defaults to `false`. Set it to `true` for
-legacy images such as `redis:2.8.23` that require the classic Docker image store in CI.
-It does not change local Docker settings.
+`run`, `up` and `down` retry failed startup or cleanup up to three times after the first attempt,
+waiting 1, 2 and 3 seconds. The readiness timeout (`--timeout`, default 120 seconds) applies to each
+startup attempt. These retries do not rerun tests.
 
-### Python script layout
+## Run directories
 
-[integration_test.py](scripts/integration_test.py) is the CLI entry point.
-In [integration/](scripts/integration/), `cli.py` dispatches commands,
-`suites.py` and `topology.py` select suites and resolve topologies, and
-`compose.py` and `task_config.py` render configuration files. `docker.py`
-manages containers and `runner.py` invokes nextest and records results.
+Git ignores `dt-tests/runs/<run-id>/<runner>/<suite>/`. Pass only the directory name to `--run-dir`.
+Start with a letter or digit. Underscores, dots and hyphens are also allowed after the first character.
+`generate`, `up` and `run` default to a timestamp. When reusing an environment, omit the ID only
+if exactly one saved project matches.
 
-After installing dependencies, run `make -C dt-tests/scripts check test` from
-the repository root to validate the configuration and discover and run Python
-unit tests in [scripts/tests/](scripts/tests/). This starts no containers.
-
-### Run directories and generated files
-
-From `dt-tests/scripts/`, run `generate` to read [test_suites.yaml](scripts/test_suites.yaml)
-by default. Omit batch names for all suites, select one or more batches, or use
-`--suite` to select a single suite. The CLI skips `no_services`.
-
-Each `generate` or `up` invocation defaults to a new timestamped directory
-such as `20261217-015253-341665`. All suites in that invocation share the
-timestamp. Pass the same `--run-dir` to reuse a run. Use a single name that
-starts with a letter or digit and may contain underscores, dots and hyphens.
-Empty strings and paths are invalid.
-
-```bash
-.venv/bin/python integration_test.py generate --config test_suites.yaml
-.venv/bin/python integration_test.py generate pg_to_pg redis_to_redis --run-dir test-001
-.venv/bin/python integration_test.py generate redis_to_redis --suite redis_7_0_to_redis_7_0 --run-dir test-001
-docker compose -f ../runs/test-001/redis_to_redis/redis_7_0_to_redis_7_0/docker-compose.yml config --quiet
-```
+The quick start produces the following layout. One case is shown. Files appear as their respective steps run.
 
 ```text
-dt-tests/runs/<run>/<batch>/<suite>/
+dt-tests/runs/demo/redis_to_redis/redis_7_0_to_redis_7_0/
 ├── docker-compose.yml
+├── tasks/redis_to_redis/cdc/7_0/basic_test/task_config.ini
+├── tmp/<pid>/redis_to_redis/cdc/7_0/basic_test/task_config.ini
 ├── logs/
-├── tasks/
-└── results/
+│   ├── compose.log
+│   ├── nextest.log
+│   └── docker.log
+└── results/summary.json
 ```
 
-Git ignores `dt-tests/runs/`. Compose files and task INIs contain credentials and use mode
-`0600`. Keep files in place so relative mounts resolve to `dt-tests/docker/`.
-`logs/nextest.log` captures test output. `logs/docker.log` captures container
-logs on failure or on request. `results/summary.json` records status, stage and duration.
+| Path | When and how it is used |
+| --- | --- |
+| `docker-compose.yml` | Written by `generate`, `up` or `run`. Keep it in place so relative mounts point to [docker/](docker/). |
+| `tasks/` | Mirrors paths under [tests/](tests/). Includes `task_config.ini` and `struct_task_config.ini` for all matching links. `cases` controls which tests execute. |
+| `tmp/<pid>/` | Rust modifies a private copy of the INI for runtime settings. SQL and Lua files still come from the repository. |
+| `logs/compose.log` | Compose startup and cleanup output, including each retry. Appended on reuse. |
+| `logs/nextest.log` | Plain text test output from `run` or `test`. |
+| `logs/docker.log` | Written by `logs` or collected on startup or test failure when available. |
+| `results/summary.json` | Suite status, stage and duration used by `ci-summary`. |
 
-`up` generates Compose and task files before starting services from the suite directory.
-Regenerating updates Compose and the INIs under `tasks/`, removes obsolete task INIs,
-and preserves logs and results. Project and network names depend
-on the suite directory. Container names and host ports can overlap across runs.
-Bring the current suite down before starting another. When starting Redis
-Cluster directly with Docker Compose, set `DT_IT_HOST_IP` to a host IPv4
-address reachable from the containers.
+Regenerating in place updates Compose and task files and removes stale INIs. Testing again
+overwrites the corresponding test log and result. Project and network names vary by directory,
+but container names and host ports can overlap. Stop one environment before starting another.
+**Compose files and INIs can contain credentials. Keep the run directory private.**
 
-`down` uses the saved Compose file to remove containers, networks and volumes
-and keeps the run directory. Specifying the batch and `--suite` allows teardown
-without the original batch configuration. Omit `--run-dir` only when one saved
-run matches. With multiple matches, select the directory with `--run-dir`.
+## Custom suites
 
-### Generate task configurations
+| Catalog | Purpose |
+| --- | --- |
+| [test_suites.yaml](scripts/test_suites.yaml) · `--config` | Each key names a runner. The `suites` list sets the order. Use unique names within a runner. Set `enabled: false` or omit `cases` for manual setup only. |
+| [topologies.yaml](scripts/topologies.yaml) · `--topologies` | `images` maps engine versions to Docker images. `topologies` defines cluster roles and directed links. |
 
-`generate` and `up` write `task_config.ini` and `struct_task_config.ini` under
-`tasks/`, mirroring the paths under `dt-tests/tests/`. The `validate` command
-checks rendering without writing files. Many tests can share a link, so the CLI
-generates all matching configurations. The suite's `cases` filters select tests to run.
+Use `--topologies FILE` to supply both sections together. Each version in `images` accepts an image name
+or separate `default` and `tls` images. Set `tls: true` on a cluster to enable TLS. Reuse clusters with YAML
+anchors. [Jinja2 templates](scripts/templates/) define the port and account fields.
 
-Most tasks can omit `[test]`. The renderer matches directed `links` against
-the `db_type` of `[extractor]` and `[sinker]`. Checkers normally reuse the sinker
-connection. The renderer consults `[checker]` only if the destination type is missing.
+Use an optional one-line `description` on each runner and suite to summarize the versions and test coverage.
+Lists, run logs and the CI summary show these descriptions. JSON lists still return names only.
 
-- Redis uses `is_cluster` on each endpoint. Explicit `true` and `false` must
-  match the topology. Missing or empty flags prefer standalone during inference.
-  A named topology can select a cluster. Rust still performs runtime detection.
-- For two-way, star and mesh cases, the renderer combines the `[data_marker]`
-  edges from the case's task subdirectories and matches the full set of links.
-- Kafka reads and writes use the endpoint database types. A metadata center uses
-  `[metacenter].url`. Dedicated TLS suites use certificate path settings. MySQL
-  TLS also distinguishes CDC from other tasks.
+Save the following as `local.yaml`. Quote the version for each cluster. The CLI merges
+`overrides` recursively by role. This example changes only the destination port for this
+suite and selects one exact test using a nextest expression.
 
-Declare `[test]` when connection settings do not identify the topology. For
-example, both endpoints use `db_type=mongo` in this sharded-to-standalone task.
+```yaml
+redis_local:
+  description: Redis 7.0 local replication
+  suites:
+    - name: redis_7_0_to_redis_7_0_basic
+      description: Redis 7.0 standalone CDC smoke test
+      topology: redis_to_redis
+      versions:
+        src: "7.0"
+        dst: "7.0"
+      overrides:
+        dst:
+          ports:
+            client: 16390
+      cases:
+        - 'test(=redis_to_redis::cdc_7_0_tests::test::cdc_basic_test)'
+```
+
+```bash
+python integration_test.py validate --config local.yaml
+python integration_test.py render redis_local --config local.yaml
+python integration_test.py list-cases redis_local --config local.yaml
+python integration_test.py run redis_local --config local.yaml --run-dir basic
+```
+
+### Task connections and fixtures
+
+Whole-value placeholders such as `url={mysql_extractor_url}` resolve from the process
+environment, then `tests/.env.local`, then `tests/.env`. The renderer updates hosts, ports and
+configured credentials while retaining database names and query parameters. When a URL
+variable is missing, it builds a URL for the engine.
+
+The CLI matches links using the extractor, sinker or checker `db_type`. Redis also uses
+`is_cluster`. Two-way, star and mesh cases use the nodes in `[data_marker]`.
+If a task is ambiguous, name the topology in the original INI. Add `src` and `dst` only
+when several links still match. They refer to cluster roles. Generated INIs omit `[test]`.
 
 ```ini
 [test]
 topo=mongo_sharding_to_standalone
+src=src
+dst=dst
 ```
 
-Redis modules, direct setup and verification tasks in Kafka cases, and MySQL Lua
-tasks using `mysql_with_meta` also name a topology. To disambiguate links, set
-`src` and `dst` to role keys in `clusters`. These override `[data_marker]` node IDs.
-Invalid or ambiguous explicit bindings raise an error. Generated INIs omit `[test]`.
+To add a test, follow the [MySQL CDC fixture](tests/mysql_to_mysql/cdc/basic_test/) and
+[Rust entry point](tests/mysql_to_mysql/cdc_tests.rs). The runner executes `src_prepare.sql`
+and `dst_prepare.sql`, starts the task, runs `src_test.sql` and optional `dst_test.sql`,
+waits for replication and compares both sides. End each SQL statement with a semicolon.
+Avoid `--` in strings or JSON because the runner strips inline comments.
 
-Whole-value `{placeholders}` resolve from the process environment, `tests/.env.local`,
-then `tests/.env`. Within each file the first definition wins, even when empty,
-matching the Rust runner. The renderer applies hosts, ports and configured credentials
-from the topology merged with suite `overrides`. It preserves URL paths, queries
-and fragments, and constructs an engine-specific URL if the variable is missing.
+### CI execution
 
-From the repository root, set `APE_DTS_INTEGRATION_TEST_RUN_DIR` to the
-**absolute path of one suite** for the test command.
+The [workflow](../.github/workflows/integration-tests.yml) discovers runners dynamically.
+Jobs can run in parallel. Each job cleans up one suite before starting the next.
+Set Docker options on the runner, for example `ci.classic_docker_image_store: true`
+for Redis 2.8. The Summary groups results and log downloads by runner and suite.
+Use both `pg_to_pg` and `pg_to_pg_cdc_data` for the full PostgreSQL 13 main test set.
+
+## Legacy
+
+### Shell runner
+
+Start at the repository root and enter `dt-tests/`. The [shell script](scripts/run-integration-tests.sh)
+uses its built-in matrix, [docker-compose.integration.yml](docker-compose.integration.yml)
+and fixed ports from `tests/.env`. Keep local overrides in `tests/.env.local`.
+Stop any Python-managed environment using the same ports first.
 
 ```bash
-cli=dt-tests/scripts/integration_test.py
-python=dt-tests/scripts/.venv/bin/python
-batch=redis_to_redis_cross_version
-suite=redis_4_0_to_redis_7_0
-"$python" "$cli" up "$batch" --suite "$suite" --run-dir test-001
-APE_DTS_INTEGRATION_TEST_RUN_DIR="$PWD/dt-tests/runs/test-001/$batch/$suite" \
-  cargo test -p dt-tests --test integration_test redis_to_redis::snapshot_cross_version_tests::test::snapshot_4_0_to_7_0_test -- --exact
-"$python" "$cli" down "$batch" --suite "$suite" --run-dir test-001
-```
-
-Rust copies the generated INI to the suite's `tmp/<pid>/` for runtime changes.
-Missing required files fail the test. SQL and Lua inputs still come from the
-repository. When the variable is unset, tests use the original `.env` workflow.
-
-### Render by topology name
-
-`render` prints YAML to stdout without creating files or directories.
-Use `--topo` to find a topology across all suites. Select one with `--suite`
-when several suites use the same topology. Positional names match batches
-first, then topologies, then suites.
-
-```bash
-.venv/bin/python integration_test.py render --topo pg_star
-.venv/bin/python integration_test.py render --topo redis_to_redis --suite redis_7_0_to_redis_7_0
-.venv/bin/python integration_test.py render redis_4_0_to_redis_7_0
-```
-
-[topologies.yaml](scripts/topologies.yaml) defines the clusters and links for
-each test scenario. The keys under `clusters` are local roles. Each cluster's
-`name` is the Compose service name or prefix. Its [Jinja2 template](scripts/templates)
-defines the keys under `ports`. Each link goes from source to destination.
-
-Save this example as `local.yaml` and run
-`.venv/bin/python integration_test.py render --topologies local.yaml pg_to_pg_check`.
-
-```yaml
-pg_to_pg:
-  clusters:
-    src:
-      name: postgres-src
-      template: postgres
-      ports:
-        postgres: 5433
-      accounts:
-        admin:
-          username: tester
-          password: "test-only"
-    dst:
-      name: postgres-dst
-      template: postgres
-      tls: false
-      ports:
-        postgres: 5434
-  links:
-    - [src, dst]
-
-pg_star:
-  clusters:
-    node1:
-      name: postgres-src
-      template: postgres
-      ports:
-        postgres: 5433
-      accounts:
-        admin:
-          username: tester
-          password: "test-only"
-    node2:
-      name: postgres-dst
-      template: postgres
-      tls: false
-      ports:
-        postgres: 5434
-    node3:
-      name: postgres-node3
-      template: postgres
-      initdb: false
-      ports:
-        postgres: 5435
-  links:
-    - [node1, node2]
-    - [node2, node1]
-    - [node1, node3]
-    - [node3, node1]
-```
-
-Define each cluster in full within its topology. Changes to `pg_to_pg`
-leave `pg_star` unchanged. Within one suite, roles sharing a cluster name must agree on
-its configuration and version. The cluster renders once. Different suites
-can reuse service names and host ports.
-
-Each cluster's `tls` flag defaults to `false`. Use `overrides` below for
-changes specific to one suite.
-
-The `mysql`, `postgres`, `mssql`, `mongo`, `mongo-rs`, `mongo-sharding`,
-`redis` and `redis-cluster` templates support TLS. Legacy template names
-ending in `-tls` still work. A string in [images.yaml](scripts/images.yaml)
-selects the same image for both modes. To use different images, specify
-`default` and `tls` under the version, as for PostgreSQL 17.
-
-Use the engine's version keys from `images.yaml` in `versions`, such as
-`"8.0"` for MySQL or `"13"` for PostgreSQL. Quote the keys so YAML reads
-them as strings.
-
-See `redis_cluster_to_cluster` for per-node `client` and `bus` ports.
-Redis Cluster publishes and announces both ports, which can be nonconsecutive.
-The plain template accepts three or more nodes. The existing Redis TLS
-initializer requires exactly three.
-
-Omit `accounts` to keep the original defaults. PostgreSQL, MongoDB standalone
-and replica sets, ClickHouse and MinIO accept `accounts.admin`. MySQL and
-SQL Server use the fixed admin names `root` and `sa`. MySQL also accepts
-`accounts.user` for the image's initial database user. Plain Redis and Redis
-Cluster accept `accounts.default.password` (an empty string disables auth).
-The Redis TLS scripts keep their existing credentials.
-
-`render` prints credentials in the Compose document. Use test credentials
-and keep local overrides private. `generate`, `up` and `run` use the same
-cluster configuration for Compose and the corresponding task connections.
-
-### Select a suite in a batch
-
-Each of `mock_test_mysql`, `mock_test_pg` and `redis_to_redis` groups multiple
-versions of the same test scenario. Use `list` to see the suites and `--suite`
-to select a version and topology. The shell runner keeps its existing suite names.
-
-Built-in replication batches keep versions in suite names. Append each version
-to its engine name, replacing dots with underscores. In `redis_to_redis`,
-choose `redis_7_0_to_redis_7_0` for a standalone pair or
-`redis_7_0_to_redis_7_0_star` for a star. For cross-version replication,
-include both versions, as in `redis_4_0_to_redis_7_0`. The `versions` mapping
-still determines which images to use.
-
-Each top-level key in [test_suites.yaml](scripts/test_suites.yaml) names a suite batch.
-Each suite defines its own environment. Its `name` must be unique in the batch and defaults to the
-topology name. Give repeated uses of the same topology distinct names.
-List every role under `versions`, even when versions match. Save the
-following as `example.yaml` to reuse a PostgreSQL topology for two version
-combinations and select a star separately.
-
-```yaml
-pg_to_pg:
-  - name: pg_13_to_pg_13
-    topology: pg_to_pg
-    versions:
-      src: "13"
-      dst: "13"
-    cases:
-      - 'test(/^pg_to_pg::snapshot_tests::/)'
-
-  - name: pg_13_to_pg_17
-    topology: pg_to_pg
-    versions:
-      src: "13"
-      dst: "17"
-    overrides:
-      dst:
-        tls: true
-        ports:
-          postgres: 15434
-    cases:
-      - 'test(/^pg_to_pg::snapshot_tests::/)'
-
-  - name: pg_17_to_pg_17_star
-    topology: pg_star
-    versions:
-      node1: "17"
-      node2: "17"
-      node3: "17"
-    cases:
-      - 'test(=pg_to_pg::cdc_tests::test::cycle_star_test)'
-```
-
-The CLI merges `overrides` recursively by role for this suite only. For
-example, `pg_13_to_pg_17` changes the destination's TLS mode and port while retaining
-the source configuration. Set an inherited optional field to `null` to remove
-it. You cannot override `name`, `template`, `engine`, `version` or `image`.
-Built-in port overrides match existing test URLs. The CLI preserves the source `.env` and INI files.
-
-Each entry in `cases` is a nextest filter expression. Omit `cases` to provision
-services only. For tests without services, specify only `cases`. The `filter`
-command joins selected expressions with OR. These commands validate, render
-and list matching tests without running them.
-
-```bash
-.venv/bin/python integration_test.py validate --config example.yaml --topologies local.yaml
-.venv/bin/python integration_test.py render --config example.yaml --topologies local.yaml pg_to_pg --suite pg_13_to_pg_17
-filters=$(.venv/bin/python integration_test.py filter --config example.yaml pg_to_pg --suite pg_17_to_pg_17_star) &&
-  cargo nextest list -p dt-tests --test integration_test -E "$filters"
-```
-
-`list` shows suite names, topologies, versions, ports and cases. Run `validate`
-without arguments to check all suites independently. Use `--suite` to narrow
-`list`, `validate` or `filter`. The `render`, `up` and `down` commands require
-one suite. Omit `--suite` for a single-suite batch. Use `--topologies` and
-`--images` to select alternative catalogs.
-
-After a failed standalone `up`, run `down` for the same run directory.
-`up` waits up to 120 seconds for health checks and initialization after
-Compose starts the services. Adjust this with `--timeout`. For Redis Cluster,
-set `DT_IT_HOST_IP` if containers cannot reach the detected host address.
-
-## Legacy shell integration runner
-
-```bash
-# List available suites
+cd dt-tests
+./scripts/run-integration-tests.sh --help
 ./scripts/run-integration-tests.sh --list-suites
-
-# Run one suite end-to-end
 ./scripts/run-integration-tests.sh --suite mysql_to_mysql --all
+```
 
-# Start containers and keep them running for later steps
+`--all` starts, waits and tests the selected suite. On exit or with `--down`, the script removes services
+and volumes for the entire legacy Compose project, including other suites. Use `--keep-docker` between debugging steps. For an exact test, the first
+`--` passes arguments to nextest and the second introduces the test filter.
+
+```bash
 ./scripts/run-integration-tests.sh --suite mysql_to_mysql --up --wait --keep-docker
-
-# Check whether each suite's containers can start successfully
-./scripts/run-integration-tests.sh --suite all --up --wait --down-each-suite --keep-going
-
-# Run tests against already-started containers
 ./scripts/run-integration-tests.sh --suite mysql_to_mysql --test --runner nextest --keep-docker
-
-# Show stdout/stderr for successful tests too
-./scripts/run-integration-tests.sh --suite mysql_to_mysql --test --show-test-output
-
-# Run one exact test case
-./scripts/run-integration-tests.sh --suite mysql_to_mysql --test -- --exact snapshot_tests::test::snapshot_basic_test
-
-# Dump docker logs for the current suite
+./scripts/run-integration-tests.sh --suite mysql_to_mysql --test --keep-docker -- \
+  -- --exact mysql_to_mysql::snapshot_tests::test::snapshot_basic_test
 ./scripts/run-integration-tests.sh --suite mysql_to_mysql --logs --keep-docker
-
-# Stop all integration containers
 ./scripts/run-integration-tests.sh --suite mysql_to_mysql --down
-
-# Dump docker logs automatically when a test step fails
-./scripts/run-integration-tests.sh --suite mysql_to_mysql --all --logs-on-failure
-
-# Write logs to a custom directory
-./scripts/run-integration-tests.sh --suite mysql_to_mysql --all --log-dir /tmp/dt-it-logs
-
-# Run multiple suites and continue after failures
-./scripts/run-integration-tests.sh --suite mysql_to_mysql --suite pg_to_pg --keep-going --all
 ```
 
-- The suite matrix lives at the top of `./scripts/run-integration-tests.sh`.
-- Step flags map directly to CI-style phases: `--up`, `--wait`, `--test`, `--logs`, `--down`.
-- The script requires `cargo nextest`.
-- Test cases inside a suite are run serially.
-- The script enables `RUST_BACKTRACE=1` and `RUST_LIB_BACKTRACE=1` by default unless you override them.
-- Script flow logs are written per suite to `../tmp/integration-logs/<timestamp-pid>/<suite>.log`.
-- Test runner output is written separately to `../tmp/integration-logs/<timestamp-pid>/<suite>/tests.log`.
-- The script cleans up `docker compose` services on exit by default; use `--keep-docker` to skip that cleanup.
-- Use `--down-each-suite` when you want to run many suites in one command but avoid service/port conflicts between suites.
+Use `--down-each-suite` to avoid port conflicts and `--keep-going` to continue after failures.
+The second command checks startup for all environments without running tests.
 
-# Init test env
-
-- Examples work in docker. [prerequisites](/docs/en/tutorial/prerequisites.md)
-
-# Postgres
-[Prepare Postgres instances](/docs/en/tutorial/pg_to_pg.md)
-
-## To run [Two-way data sync](/docs/en/cdc/two_way.md) tests
-- pg_to_pg::cdc_tests::test::cycle_
-
-- You need to create 3 Postgres instances, and set wal_level = logical for each one.
-
-
-## To run [charset tests](../dt-tests/tests/pg_to_pg/snapshot/charset_euc_cn_test)
-- Create database "postgres_euc_cn" in both source and target.
-
+```bash
+./scripts/run-integration-tests.sh --suite mysql_to_mysql --suite pg_to_pg \
+  --all --down-each-suite --keep-going --log-dir /tmp/dt-it-logs
+./scripts/run-integration-tests.sh --suite all --up --wait --down-each-suite --keep-going
 ```
+
+- Tests run serially with cargo-nextest. Use `--show-test-output` for successful output and `--logs-on-failure` to capture Docker logs on failure.
+- `RUST_BACKTRACE` and `RUST_LIB_BACKTRACE` default to `1` unless overridden.
+- Logs go to `tmp/integration-logs/<timestamp-pid>/` under the repository root. See `run.log` for the whole run, `<suite>.log` for individual steps, `<suite>/tests.log` for test output and `<suite>/docker.log` for captured container logs.
+
+### Manual setup
+
+See [Docker prerequisites](../docs/en/tutorial/prerequisites.md) and the guides for
+[MySQL](../docs/en/tutorial/mysql_to_mysql.md), [PostgreSQL](../docs/en/tutorial/pg_to_pg.md),
+[MongoDB](../docs/en/tutorial/mongo_to_mongo.md), [Kafka](../docs/en/tutorial/mysql_to_kafka_consumer.md),
+[StarRocks](../docs/en/tutorial/mysql_to_starrocks.md), [Doris](../docs/en/tutorial/mysql_to_doris.md)
+and [Redis](../docs/en/tutorial/redis_to_redis.md).
+
+Star and mesh [two-way sync tests](../docs/en/cdc/two_way.md) need three instances.
+Set `wal_level=logical` on each PostgreSQL instance. For the [EUC_CN test](tests/pg_to_pg/snapshot/charset_euc_cn_test/),
+run the following SQL on both source and destination first.
+
+```sql
 CREATE DATABASE postgres_euc_cn
   ENCODING 'EUC_CN'
   LC_COLLATE='C'
@@ -486,125 +284,17 @@ CREATE DATABASE postgres_euc_cn
   TEMPLATE template0;
 ```
 
-# MySQL
-[Prepare MySQL instances](/docs/en/tutorial/mysql_to_mysql.md)
+For manual setup, these examples use StarRocks 2.5.4 and Redis 7.0. Legacy Redis versions
+7.0, 6.2, 6.0, 5.0 and 4.0 use source ports 6380–6384 and destination ports 6390–6394,
+respectively. If the host cannot run legacy images such as `redis:2.8.22`,
+`redislabs/rebloom:2.6.3` or `redislabs/rejson:2.6.4`, see the
+[Redis Kubernetes manifests](k8s/redis/).
 
-## To run [Two-way data sync](/docs/en/cdc/two_way.md) tests
-- mysql_to_mysql::cdc_tests::test::cycle_
+```bash
+docker run -d --name some-starrocks-2.5.4 -p 9031:9030 -p 8031:8030 -p 8041:8040 starrocks/allin1-ubuntu:2.5.4
 
-- You need to create 3 Postgres instances
-
-# Mongo
-[Prepare Mongo instances](/docs/en/tutorial/mongo_to_mongo.md)
-
-# Kafka
-[Prepare Kafka instances](/docs/en/tutorial/mysql_to_kafka_consumer.md)
-
-# StarRocks
-[Prepare StarRocks instances](/docs/en/tutorial/mysql_to_starrocks.md)
-
-For old version: 2.5.4
-
-```
-docker run -itd --name some-starrocks-2.5.4 \
--p 9031:9030 \
--p 8031:8030 \
--p 8041:8040 \
-starrocks/allin1-ubuntu:2.5.4
-```
-
-# Doris
-[Prepare Doris instances](/docs/en/tutorial/mysql_to_doris.md)
-
-# Redis
-[Prepare Redis instances](/docs/en/tutorial/redis_to_redis.md)
-
-## More versions
-- Data format varies in different redis versions, we support 2.8 - 7.*, rebloom, rejson.
-- redis:7.0
-- redis:6.0
-- redis:6.2
-- redis:5.0
-- redis:4.0
-- redis:2.8.22
-- redislabs/rebloom:2.6.3
-- redislabs/rejson:2.6.4
-- Can not deploy 2.8,rebloom,rejson on mac, you may deploy them in EKS(amazon)/AKS(azure)/ACK(alibaba), refer to: dt-tests/k8s/redis.
-
-### Source
-
-```
-docker run --name src-redis-7-0 \
-    -p 6380:6379 \
-    -d redis:7.0 redis-server \
-    --requirepass 123456 \
-    --save 60 1 \
-    --loglevel warning
-
-docker run --name src-redis-6-2 \
-    -p 6381:6379 \
-    -d redis:6.2 redis-server \
-    --requirepass 123456 \
-    --save 60 1 \
-    --loglevel warning
-
-docker run --name src-redis-6-0 \
-    -p 6382:6379 \
-    -d redis:6.0 redis-server \
-    --requirepass 123456 \
-    --save 60 1 \
-    --loglevel warning
-
-docker run --name src-redis-5-0 \
-    -p 6383:6379 \
-    -d redis:5.0 redis-server \
-    --requirepass 123456 \
-    --save 60 1 \
-    --loglevel warning
-
-docker run --name src-redis-4-0 \
-    -p 6384:6379 \
-    -d redis:4.0 redis-server \
-    --requirepass 123456 \
-    --save 60 1 \
-    --loglevel warning
-```
-
-### Target
-
-```
-docker run --name dst-redis-7-0 \
-    -p 6390:6379 \
-    -d redis:7.0 redis-server \
-    --requirepass 123456 \
-    --save 60 1 \
-    --loglevel warning
-
-docker run --name dst-redis-6-2 \
-    -p 6391:6379 \
-    -d redis:6.2 redis-server \
-    --requirepass 123456 \
-    --save 60 1 \
-    --loglevel warning
-
-docker run --name dst-redis-6-0 \
-    -p 6392:6379 \
-    -d redis:6.0 redis-server \
-    --requirepass 123456 \
-    --save 60 1 \
-    --loglevel warning
-
-docker run --name dst-redis-5-0 \
-    -p 6393:6379 \
-    -d redis:5.0 redis-server \
-    --requirepass 123456 \
-    --save 60 1 \
-    --loglevel warning
-
-docker run --name dst-redis-4-0 \
-    -p 6394:6379 \
-    -d redis:4.0 redis-server \
-    --requirepass 123456 \
-    --save 60 1 \
-    --loglevel warning
+for pair in src:6380 dst:6390; do
+  docker run -d --name "${pair%:*}-redis-7-0" -p "${pair#*:}:6379" redis:7.0 \
+    redis-server --requirepass 123456 --save 60 1 --loglevel warning
+done
 ```

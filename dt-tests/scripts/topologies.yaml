@@ -1,715 +1,528 @@
-# Define each cluster in full within its topology.
-# Set tls: true per cluster to enable TLS. It defaults to false.
-# The name is the Compose service name or prefix. Each link is one directed DTS task.
+# Map each engine version to an image or a default/TLS image pair.
+images:
+  mysql:
+    "5.7": apecloud/mysql:5.7.44
+    "8.0":
+      default: mysql:8.0.46
+      tls: mysql:8.0
+  postgres:
+    "13": postgis/postgis:13-3.4
+    "17":
+      default: postgis/postgis:17-3.4
+      tls: postgres:17
+  mssql:
+    "2022": mcr.microsoft.com/mssql/server:2022-CU26-ubuntu-22.04
+  mongo:
+    "6.0": mongo:6.0.27
+    "7.0": mongo:7.0
+  redis:
+    "2.8": redis:2.8.23
+    "4.0": redis:4.0
+    "5.0": redis:5.0
+    "6.0": redis:6.0
+    "6.2": redis:6.2
+    "7.0": redis:7.0
+    "8.0": redis:8.0
+  rebloom:
+    "2.6.3": redislabs/rebloom:2.6.3
+  redisearch:
+    "2.8.4": redislabs/redisearch:2.8.4
+  rejson:
+    "2.6.4": redislabs/rejson:2.6.4
+  falkordb:
+    "4.12.5": falkordb/falkordb:v4.12.5
+  kafka:
+    "3.9": apecloud/kafka:3.9.0-debian-12-r13
+  starrocks:
+    "3.2.11": starrocks/allin1-ubuntu:3.2.11
+    "2.5.4": starrocks/allin1-ubuntu:2.5.4
+  doris:
+    "2.1.0": apache/doris:doris-all-in-one-2.1.0
+  tidb:
+    "7.1": pingcap/tidb:v7.1.6
+  clickhouse:
+    "24.10": clickhouse/clickhouse-server:24.10
+  minio:
+    latest: minio/minio:latest
+  minio-init:
+    latest: minio/mc:latest
+  netshoot:
+    latest: nicolaka/netshoot:latest
 
-# MySQL
-mysql_to_mysql:
-  clusters:
-    src:
-      name: mysql-src
-      template: mysql
-      server_id: 1
-      ports:
-        mysql: 3307
-    dst:
-      name: mysql-dst
-      template: mysql
-      server_id: 2
-      ports:
-        mysql: 3308
-  links:
-    - [src, dst]
+topologies:
+  # Anchor shared clusters at their first use. Keep the links explicit in each topology.
+  # Set tls: true per cluster to enable TLS. It defaults to false.
+  # The name is the Compose service name or prefix. Each link is one directed DTS task.
 
-mysql_with_meta:
-  clusters:
-    src:
-      name: mysql-src
-      template: mysql
-      server_id: 1
-      ports:
-        mysql: 3307
-    dst:
-      name: mysql-dst
-      template: mysql
-      server_id: 2
-      ports:
-        mysql: 3308
-    meta:
-      name: mysql-meta
-      template: mysql
-      server_id: 3
-      ports:
-        mysql: 3309
-  links:
-    - [src, dst]
+  # MySQL
+  mysql_to_mysql:
+    clusters:
+      src: &mysql_src
+        name: mysql-src
+        template: mysql
+        server_id: 1
+        ports:
+          mysql: 3307
+      dst: &mysql_dst
+        name: mysql-dst
+        template: mysql
+        server_id: 2
+        ports:
+          mysql: 3308
+    links:
+      - [src, dst]
 
-mysql_two_way:
-  clusters:
-    node1:
-      name: mysql-src
-      template: mysql
-      server_id: 1
-      ports:
-        mysql: 3307
-    node2:
-      name: mysql-dst
-      template: mysql
-      server_id: 2
-      ports:
-        mysql: 3308
-  links:
-    - [node1, node2]
-    - [node2, node1]
+  mysql_with_meta:
+    clusters:
+      src: *mysql_src
+      dst: *mysql_dst
+      meta: &mysql_meta
+        name: mysql-meta
+        template: mysql
+        server_id: 3
+        ports:
+          mysql: 3309
+    links:
+      - [src, dst]
 
-mysql_star:
-  clusters:
-    node1:
-      name: mysql-src
-      template: mysql
-      server_id: 1
-      ports:
-        mysql: 3307
-    node2:
-      name: mysql-dst
-      template: mysql
-      server_id: 2
-      ports:
-        mysql: 3308
-    node3:
-      name: mysql-meta
-      template: mysql
-      server_id: 3
-      ports:
-        mysql: 3309
-  links:
-    - [node1, node2]
-    - [node2, node1]
-    - [node1, node3]
-    - [node3, node1]
+  mysql_two_way:
+    clusters:
+      node1: *mysql_src
+      node2: *mysql_dst
+    links:
+      - [node1, node2]
+      - [node2, node1]
 
-mysql_mesh:
-  clusters:
-    node1:
-      name: mysql-src
-      template: mysql
-      server_id: 1
-      ports:
-        mysql: 3307
-    node2:
-      name: mysql-dst
-      template: mysql
-      server_id: 2
-      ports:
-        mysql: 3308
-    node3:
-      name: mysql-meta
-      template: mysql
-      server_id: 3
-      ports:
-        mysql: 3309
-  links:
-    - [node1, node2]
-    - [node2, node1]
-    - [node1, node3]
-    - [node3, node1]
-    - [node2, node3]
-    - [node3, node2]
+  mysql_star:
+    clusters:
+      node1: *mysql_src
+      node2: *mysql_dst
+      node3: *mysql_meta
+    links:
+      - [node1, node2]
+      - [node2, node1]
+      - [node1, node3]
+      - [node3, node1]
 
-# PostgreSQL
-pg_to_pg:
-  clusters:
-    src:
-      name: postgres-src
-      template: postgres
-      ports:
-        postgres: 5433
-    dst:
-      name: postgres-dst
-      template: postgres
-      ports:
-        postgres: 5434
-  links:
-    - [src, dst]
+  mysql_mesh:
+    clusters:
+      node1: *mysql_src
+      node2: *mysql_dst
+      node3: *mysql_meta
+    links:
+      - [node1, node2]
+      - [node2, node1]
+      - [node1, node3]
+      - [node3, node1]
+      - [node2, node3]
+      - [node3, node2]
 
-pg_two_way:
-  clusters:
-    node1:
-      name: postgres-src
-      template: postgres
-      ports:
-        postgres: 5433
-    node2:
-      name: postgres-dst
-      template: postgres
-      ports:
-        postgres: 5434
-  links:
-    - [node1, node2]
-    - [node2, node1]
+  # PostgreSQL
+  pg_to_pg:
+    clusters:
+      src: &postgres_src
+        name: postgres-src
+        template: postgres
+        ports:
+          postgres: 5433
+      dst: &postgres_dst
+        name: postgres-dst
+        template: postgres
+        ports:
+          postgres: 5434
+    links:
+      - [src, dst]
 
-pg_star:
-  clusters:
-    node1:
-      name: postgres-src
-      template: postgres
-      ports:
-        postgres: 5433
-    node2:
-      name: postgres-dst
-      template: postgres
-      ports:
-        postgres: 5434
-    node3:
-      name: postgres-node3
-      template: postgres
-      initdb: false
-      ports:
-        postgres: 5435
-  links:
-    - [node1, node2]
-    - [node2, node1]
-    - [node1, node3]
-    - [node3, node1]
+  pg_two_way:
+    clusters:
+      node1: *postgres_src
+      node2: *postgres_dst
+    links:
+      - [node1, node2]
+      - [node2, node1]
 
-pg_mesh:
-  clusters:
-    node1:
-      name: postgres-src
-      template: postgres
-      ports:
-        postgres: 5433
-    node2:
-      name: postgres-dst
-      template: postgres
-      ports:
-        postgres: 5434
-    node3:
-      name: postgres-node3
-      template: postgres
-      initdb: false
-      ports:
-        postgres: 5435
-  links:
-    - [node1, node2]
-    - [node2, node1]
-    - [node1, node3]
-    - [node3, node1]
-    - [node2, node3]
-    - [node3, node2]
+  pg_star:
+    clusters:
+      node1: *postgres_src
+      node2: *postgres_dst
+      node3: &postgres_node3
+        name: postgres-node3
+        template: postgres
+        initdb: false
+        ports:
+          postgres: 5435
+    links:
+      - [node1, node2]
+      - [node2, node1]
+      - [node1, node3]
+      - [node3, node1]
 
-# SQL Server
-mssql_to_mssql:
-  clusters:
-    src:
-      name: mssql-src
-      template: mssql
-      ports:
-        mssql: 1433
-    dst:
-      name: mssql-dst
-      template: mssql
-      ports:
-        mssql: 1434
-  links:
-    - [src, dst]
+  pg_mesh:
+    clusters:
+      node1: *postgres_src
+      node2: *postgres_dst
+      node3: *postgres_node3
+    links:
+      - [node1, node2]
+      - [node2, node1]
+      - [node1, node3]
+      - [node3, node1]
+      - [node2, node3]
+      - [node3, node2]
 
-# MongoDB
-mongo_to_mongo:
-  clusters:
-    src:
-      name: mongo-src
-      template: mongo-rs
-      engine: mongo
-      replica_set: rs0
-      ports:
-        mongo: 27017
-    dst:
-      name: mongo-dst
-      template: mongo
-      ports:
-        mongo: 27018
-        extra: 27016
-  links:
-    - [src, dst]
+  # SQL Server
+  mssql_to_mssql:
+    clusters:
+      src:
+        name: mssql-src
+        template: mssql
+        ports:
+          mssql: 1433
+      dst:
+        name: mssql-dst
+        template: mssql
+        ports:
+          mssql: 1434
+    links:
+      - [src, dst]
 
-mongo_sharding:
-  clusters:
-    src:
-      name: mongo-sharding-src
-      template: mongo-sharding
-      engine: mongo
-      replica_prefix: source
-      ports:
-        mongos: 37017
-        shard: 37018
-        config: 37019
-    dst:
-      name: mongo-sharding-dst
-      template: mongo-sharding
-      engine: mongo
-      replica_prefix: target
-      ports:
-        mongos: 37117
-        shard: 37118
-        config: 37119
-  links:
-    - [src, dst]
+  # MongoDB
+  mongo_to_mongo:
+    clusters:
+      src:
+        name: mongo-src
+        template: mongo-rs
+        engine: mongo
+        replica_set: rs0
+        ports:
+          mongo: 27017
+      dst: &mongo_dst
+        name: mongo-dst
+        template: mongo
+        ports:
+          mongo: 27018
+          extra: 27016
+    links:
+      - [src, dst]
 
-mongo_sharding_to_standalone:
-  clusters:
-    src:
-      name: mongo-sharding-src
-      template: mongo-sharding
-      engine: mongo
-      replica_prefix: source
-      ports:
-        mongos: 37017
-        shard: 37018
-        config: 37019
-    dst:
-      name: mongo-dst
-      template: mongo
-      ports:
-        mongo: 27018
-        extra: 27016
-  links:
-    - [src, dst]
+  mongo_sharding:
+    clusters:
+      src: &mongo_sharding_src
+        name: mongo-sharding-src
+        template: mongo-sharding
+        engine: mongo
+        replica_prefix: source
+        ports:
+          mongos: 37017
+          shard: 37018
+          config: 37019
+      dst:
+        name: mongo-sharding-dst
+        template: mongo-sharding
+        engine: mongo
+        replica_prefix: target
+        ports:
+          mongos: 37117
+          shard: 37118
+          config: 37119
+    links:
+      - [src, dst]
 
-# Redis
-redis_to_redis:
-  clusters:
-    src:
-      name: redis-src
-      template: redis
-      ports:
-        client: 6380
-    dst:
-      name: redis-dst
-      template: redis
-      ports:
-        client: 6390
-  links:
-    - [src, dst]
+  mongo_sharding_to_standalone:
+    clusters:
+      src: *mongo_sharding_src
+      dst: *mongo_dst
+    links:
+      - [src, dst]
 
-redis_two_way:
-  clusters:
-    node1:
-      name: redis-src
-      template: redis
-      ports:
-        client: 6380
-    node2:
-      name: redis-dst
-      template: redis
-      ports:
-        client: 6390
-  links:
-    - [node1, node2]
-    - [node2, node1]
+  # Redis
+  redis_to_redis:
+    clusters:
+      src: &redis_src
+        name: redis-src
+        template: redis
+        ports:
+          client: 6380
+      dst: &redis_dst
+        name: redis-dst
+        template: redis
+        ports:
+          client: 6390
+    links:
+      - [src, dst]
 
-redis_star:
-  clusters:
-    node1:
-      name: redis-src
-      template: redis
-      ports:
-        client: 6380
-    node2:
-      name: redis-dst
-      template: redis
-      ports:
-        client: 6390
-    node3:
-      name: redis-cycle-node3
-      template: redis
-      ports:
-        client: 6400
-  links:
-    - [node1, node2]
-    - [node2, node1]
-    - [node1, node3]
-    - [node3, node1]
+  redis_two_way:
+    clusters:
+      node1: *redis_src
+      node2: *redis_dst
+    links:
+      - [node1, node2]
+      - [node2, node1]
 
-redis_mesh:
-  clusters:
-    node1:
-      name: redis-src
-      template: redis
-      ports:
-        client: 6380
-    node2:
-      name: redis-dst
-      template: redis
-      ports:
-        client: 6390
-    node3:
-      name: redis-cycle-node3
-      template: redis
-      ports:
-        client: 6400
-  links:
-    - [node1, node2]
-    - [node2, node1]
-    - [node1, node3]
-    - [node3, node1]
-    - [node2, node3]
-    - [node3, node2]
+  redis_star:
+    clusters:
+      node1: *redis_src
+      node2: *redis_dst
+      node3: &redis_cycle_node3
+        name: redis-cycle-node3
+        template: redis
+        ports:
+          client: 6400
+    links:
+      - [node1, node2]
+      - [node2, node1]
+      - [node1, node3]
+      - [node3, node1]
 
-redis_cluster_to_cluster:
-  clusters:
-    src:
-      name: redis-source-cluster
-      template: redis-cluster
-      engine: redis
-      ports:
-        node1:
-          client: 26361
-          bus: 16361
-        node2:
-          client: 26362
-          bus: 16362
-        node3:
-          client: 26363
-          bus: 16363
-    dst:
-      name: redis-target-cluster
-      template: redis-cluster
-      engine: redis
-      ports:
-        node1:
-          client: 26371
-          bus: 16371
-        node2:
-          client: 26372
-          bus: 16372
-        node3:
-          client: 26373
-          bus: 16373
-  links:
-    - [src, dst]
+  redis_mesh:
+    clusters:
+      node1: *redis_src
+      node2: *redis_dst
+      node3: *redis_cycle_node3
+    links:
+      - [node1, node2]
+      - [node2, node1]
+      - [node1, node3]
+      - [node3, node1]
+      - [node2, node3]
+      - [node3, node2]
 
-redis_cluster_to_standalone:
-  clusters:
-    src:
-      name: redis-source-cluster
-      template: redis-cluster
-      engine: redis
-      ports:
-        node1:
-          client: 26361
-          bus: 16361
-        node2:
-          client: 26362
-          bus: 16362
-        node3:
-          client: 26363
-          bus: 16363
-    dst:
-      name: redis-dst
-      template: redis
-      ports:
-        client: 6390
-  links:
-    - [src, dst]
+  redis_cluster_to_cluster:
+    clusters:
+      src: &redis_source_cluster
+        name: redis-source-cluster
+        template: redis-cluster
+        engine: redis
+        ports:
+          node1:
+            client: 26361
+            bus: 16361
+          node2:
+            client: 26362
+            bus: 16362
+          node3:
+            client: 26363
+            bus: 16363
+      dst: &redis_target_cluster
+        name: redis-target-cluster
+        template: redis-cluster
+        engine: redis
+        ports:
+          node1:
+            client: 26371
+            bus: 16371
+          node2:
+            client: 26372
+            bus: 16372
+          node3:
+            client: 26373
+            bus: 16373
+    links:
+      - [src, dst]
 
-redis_standalone_to_cluster:
-  clusters:
-    src:
-      name: redis-src
-      template: redis
-      ports:
-        client: 6380
-    dst:
-      name: redis-target-cluster
-      template: redis-cluster
-      engine: redis
-      ports:
-        node1:
-          client: 26371
-          bus: 16371
-        node2:
-          client: 26372
-          bus: 16372
-        node3:
-          client: 26373
-          bus: 16373
-  links:
-    - [src, dst]
+  redis_cluster_to_standalone:
+    clusters:
+      src: *redis_source_cluster
+      dst: *redis_dst
+    links:
+      - [src, dst]
 
-redis_graph:
-  clusters:
-    src:
-      name: falkordb-src
-      template: redis-module
-      engine: falkordb
-      ports:
-        client: 6381
-    dst:
-      name: falkordb-dst
-      template: redis-module
-      engine: falkordb
-      ports:
-        client: 6391
-  links:
-    - [src, dst]
+  redis_standalone_to_cluster:
+    clusters:
+      src: *redis_src
+      dst: *redis_target_cluster
+    links:
+      - [src, dst]
 
-redis_rejson:
-  clusters:
-    src:
-      name: redis-rejson-src
-      template: redis-module
-      engine: rejson
-      ports:
-        client: 6380
-    dst:
-      name: redis-rejson-dst
-      template: redis-module
-      engine: rejson
-      ports:
-        client: 6390
-  links:
-    - [src, dst]
+  redis_graph:
+    clusters:
+      src:
+        name: falkordb-src
+        template: redis-module
+        engine: falkordb
+        ports:
+          client: 6381
+      dst:
+        name: falkordb-dst
+        template: redis-module
+        engine: falkordb
+        ports:
+          client: 6391
+    links:
+      - [src, dst]
 
-# Both endpoints use the same server.
-redis_rebloom:
-  clusters:
-    src:
-      name: redis-rebloom
-      template: redis-module
-      engine: rebloom
-      ports:
-        client: 6379
-    dst:
-      name: redis-rebloom
-      template: redis-module
-      engine: rebloom
-      ports:
-        client: 6379
-  links:
-    - [src, dst]
+  redis_rejson:
+    clusters:
+      src:
+        name: redis-rejson-src
+        template: redis-module
+        engine: rejson
+        ports:
+          client: 6380
+      dst:
+        name: redis-rejson-dst
+        template: redis-module
+        engine: rejson
+        ports:
+          client: 6390
+    links:
+      - [src, dst]
 
-redis_redisearch:
-  clusters:
-    src:
-      name: redis-redisearch
-      template: redis-module
-      engine: redisearch
-      ports:
-        client: 6379
-    dst:
-      name: redis-redisearch
-      template: redis-module
-      engine: redisearch
-      ports:
-        client: 6379
-  links:
-    - [src, dst]
+  # Both endpoints use the same server.
+  redis_rebloom:
+    clusters:
+      src: &redis_rebloom
+        name: redis-rebloom
+        template: redis-module
+        engine: rebloom
+        ports:
+          client: 6379
+      dst: *redis_rebloom
+    links:
+      - [src, dst]
 
-# Infrastructure without a DTS task.
-minio_with_init:
-  clusters:
-    server:
-      name: minio
-      template: minio
-      ports:
-        api: 9000
-        console: 9001
-    init:
-      name: minio-init
-      template: minio-init
-      server: minio
-  links: []
+  redis_redisearch:
+    clusters:
+      src: &redis_redisearch
+        name: redis-redisearch
+        template: redis-module
+        engine: redisearch
+        ports:
+          client: 6379
+      dst: *redis_redisearch
+    links:
+      - [src, dst]
 
-netshoot:
-  clusters:
-    debug:
-      name: netshoot
-      template: netshoot
-  links: []
+  # Infrastructure without a DTS task.
+  minio_with_init:
+    clusters:
+      server:
+        name: minio
+        template: minio
+        ports:
+          api: 9000
+          console: 9001
+      init:
+        name: minio-init
+        template: minio-init
+        server: minio
+    links: []
 
-# Cross-engine topologies
-mysql_to_clickhouse:
-  clusters:
-    src:
-      name: mysql-src
-      template: mysql
-      server_id: 1
-      ports:
-        mysql: 3307
-    dst:
-      name: clickhouse
-      template: clickhouse
-      ports:
-        native: 9100
-        http: 8123
-  links:
-    - [src, dst]
+  netshoot:
+    clusters:
+      debug:
+        name: netshoot
+        template: netshoot
+    links: []
 
-mysql_to_kafka_to_mysql:
-  clusters:
-    src:
-      name: mysql-src
-      template: mysql
-      server_id: 1
-      ports:
-        mysql: 3307
-    dst:
-      name: mysql-dst
-      template: mysql
-      server_id: 2
-      ports:
-        mysql: 3308
-    kafka:
-      name: kafka
-      template: kafka
-      ports:
-        kafka: 9093
-  links:
-    - [src, kafka]
-    - [kafka, dst]
-    # The runner also uses a direct task for SQL setup and verification.
-    - [src, dst]
+  # Cross-engine topologies
+  mysql_to_clickhouse:
+    clusters:
+      src: *mysql_src
+      dst: &clickhouse
+        name: clickhouse
+        template: clickhouse
+        ports:
+          native: 9100
+          http: 8123
+    links:
+      - [src, dst]
 
-mysql_to_redis:
-  clusters:
-    src:
-      name: mysql-src
-      template: mysql
-      server_id: 1
-      ports:
-        mysql: 3307
-    dst:
-      name: redis-dst
-      template: redis
-      ports:
-        client: 6390
-  links:
-    - [src, dst]
+  mysql_to_kafka_to_mysql:
+    clusters:
+      src: *mysql_src
+      dst: *mysql_dst
+      kafka: &kafka
+        name: kafka
+        template: kafka
+        ports:
+          kafka: 9093
+    links:
+      - [src, kafka]
+      - [kafka, dst]
+      # The runner also uses a direct task for SQL setup and verification.
+      - [src, dst]
 
-mysql_to_tidb:
-  clusters:
-    src:
-      name: mysql-src-tidb
-      template: mysql
-      server_id: 13
-      charset: utf8mb4
-      collation: utf8mb4_unicode_ci
-      ports:
-        mysql: 3307
-    dst:
-      name: tidb
-      template: tidb
-      ports:
-        tidb: 4000
-        status: 10080
-  links:
-    - [src, dst]
+  mysql_to_redis:
+    clusters:
+      src: *mysql_src
+      dst: *redis_dst
+    links:
+      - [src, dst]
 
-mysql_to_doris:
-  clusters:
-    src:
-      name: mysql-src
-      template: mysql
-      server_id: 1
-      ports:
-        mysql: 3307
-    dst:
-      name: doris
-      template: doris
-      ports:
-        mysql: 9032
-        http: 8032
-        be: 8042
-  links:
-    - [src, dst]
+  mysql_to_tidb:
+    clusters:
+      src:
+        name: mysql-src-tidb
+        template: mysql
+        server_id: 13
+        charset: utf8mb4
+        collation: utf8mb4_unicode_ci
+        ports:
+          mysql: 3307
+      dst:
+        name: tidb
+        template: tidb
+        ports:
+          tidb: 4000
+          status: 10080
+    links:
+      - [src, dst]
 
-mysql_to_starrocks:
-  clusters:
-    src:
-      name: mysql-src
-      template: mysql
-      server_id: 1
-      ports:
-        mysql: 3307
-    dst:
-      name: starrocks
-      template: starrocks
-      ports:
-        mysql: 9030
-        http: 8030
-        be: 8040
-  links:
-    - [src, dst]
+  mysql_to_doris:
+    clusters:
+      src: *mysql_src
+      dst: &doris
+        name: doris
+        template: doris
+        ports:
+          mysql: 9032
+          http: 8032
+          be: 8042
+    links:
+      - [src, dst]
 
-pg_to_clickhouse:
-  clusters:
-    src:
-      name: postgres-src
-      template: postgres
-      ports:
-        postgres: 5433
-    dst:
-      name: clickhouse
-      template: clickhouse
-      ports:
-        native: 9100
-        http: 8123
-  links:
-    - [src, dst]
+  mysql_to_starrocks:
+    clusters:
+      src: *mysql_src
+      dst: &starrocks
+        name: starrocks
+        template: starrocks
+        ports:
+          mysql: 9030
+          http: 8030
+          be: 8040
+    links:
+      - [src, dst]
 
-pg_to_kafka_to_pg:
-  clusters:
-    src:
-      name: postgres-src
-      template: postgres
-      ports:
-        postgres: 5433
-    dst:
-      name: postgres-dst
-      template: postgres
-      ports:
-        postgres: 5434
-    kafka:
-      name: kafka
-      template: kafka
-      ports:
-        kafka: 9093
-  links:
-    - [src, kafka]
-    - [kafka, dst]
-    # The runner also uses a direct task for SQL setup and verification.
-    - [src, dst]
+  pg_to_clickhouse:
+    clusters:
+      src: *postgres_src
+      dst: *clickhouse
+    links:
+      - [src, dst]
 
-pg_to_doris:
-  clusters:
-    src:
-      name: postgres-src
-      template: postgres
-      ports:
-        postgres: 5433
-    dst:
-      name: doris
-      template: doris
-      ports:
-        mysql: 9032
-        http: 8032
-        be: 8042
-  links:
-    - [src, dst]
+  pg_to_kafka_to_pg:
+    clusters:
+      src: *postgres_src
+      dst: *postgres_dst
+      kafka: *kafka
+    links:
+      - [src, kafka]
+      - [kafka, dst]
+      # The runner also uses a direct task for SQL setup and verification.
+      - [src, dst]
 
-pg_to_starrocks:
-  clusters:
-    src:
-      name: postgres-src
-      template: postgres
-      ports:
-        postgres: 5433
-    dst:
-      name: starrocks
-      template: starrocks
-      ports:
-        mysql: 9030
-        http: 8030
-        be: 8040
-  links:
-    - [src, dst]
+  pg_to_doris:
+    clusters:
+      src: *postgres_src
+      dst: *doris
+    links:
+      - [src, dst]
+
+  pg_to_starrocks:
+    clusters:
+      src: *postgres_src
+      dst: *starrocks
+    links:
+      - [src, dst]

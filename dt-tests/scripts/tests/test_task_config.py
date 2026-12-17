@@ -6,7 +6,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from integration import paths, suites
-from integration.config import load_mapping
+from integration.config import load_runners, load_topologies
 from integration.task_config import (
     read_task,
     render_task,
@@ -21,8 +21,8 @@ from integration.topology import resolve_suite
 class TaskConfigTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.topologies = load_mapping(paths.SCRIPTS / "topologies.yaml")
-        cls.suites = load_mapping(paths.SCRIPTS / "test_suites.yaml")
+        cls.topologies, _ = load_topologies(paths.TOPOLOGIES)
+        cls.suites = load_runners(paths.SCRIPTS / "test_suites.yaml").suites
         cls.catalog = task_catalog(paths.FIXTURES, cls.topologies)
 
     def render(self, task, name, overrides=None):

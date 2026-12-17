@@ -5,35 +5,46 @@ from unittest.mock import patch
 import yaml
 
 from integration import compose, paths, suites
-from integration.config import UniqueLoader, load_mapping
+from integration.config import UniqueLoader, load_runners
 from integration.topology import resolve_suite, resolve_topology
 from tests.support import CatalogTestCase
 
 
 class TopologyTests(CatalogTestCase):
-    def test_builtin_batches_use_complete_topologies(self):
+    def test_builtin_runners_use_complete_topologies(self):
         names = {
             item["topology"]
-            for batch in self.batch_config.values()
-            for item in batch
+            for runner in self.suite_lists.values()
+            for item in runner
             if "topology" in item
         }
         self.assertEqual(names, self.topologies.keys())
-        for batch, items in self.batch_config.items():
-            if batch == "no_services":
-                self.assertEqual(self.render(batch), {})
-                continue
+        for runner, items in self.suite_lists.items():
             for item in items:
-                self.assertEqual(item.keys() - {"cases", "overrides", "enabled", "ci"}, {"name", "topology", "versions"})
+                if item["name"] == "no_services":
+                    self.assertEqual(self.render(runner, item["name"]), {})
+                    continue
+                self.assertEqual(item.keys() - {"cases", "overrides", "enabled", "description"},
+                                 {"name", "topology", "versions"})
+
+    def test_builtin_descriptions_include_versions(self):
+        catalog = load_runners(paths.SCRIPTS / "test_suites.yaml")
+        for runner, items in catalog.suites.items():
+            for item in items:
+                with self.subTest(runner=runner, suite=item["name"]):
+                    self.assertTrue(item["description"].strip())
+                    for text in (catalog.descriptions[runner], item["description"]):
+                        versions = re.findall(r"\b(?:latest|\d+(?:\.\d+)*)\b", text)
+                        for version in set(item.get("versions", {}).values()):
+                            self.assertIn(version, versions)
 
     def test_builtin_item_names_include_versions(self):
-        for batch, items in self.batch_config.items():
-            self.assertNotRegex(batch, r"_\d")
+        for runner, items in self.suite_lists.items():
             for item in items:
                 versions = item.get("versions", {})
                 if "src" not in versions and "node1" not in versions:
                     continue
-                with self.subTest(batch=batch, item=item["name"]):
+                with self.subTest(runner=runner, item=item["name"]):
                     roles = ("src", "kafka", "dst") if "src" in versions else ("node1", "node2")
                     expected = [versions[role].replace(".", "_") for role in roles if role in versions]
                     endpoints = item["name"].split("_to_")
@@ -44,7 +55,7 @@ class TopologyTests(CatalogTestCase):
     def test_invalid_cases(self):
         for cases in ["test(foo)", [], [None], [" "]]:
             item = {"topology": "pg_to_pg", "versions": {"src": "13", "dst": "13"}, "cases": cases}
-            with self.subTest(cases=cases), patch.dict(self.batch_config, bad=[item]):
+            with self.subTest(cases=cases), patch.dict(self.suite_lists, bad=[item]):
                 with self.assertRaisesRegex(ValueError, "cases must be"):
                     self.render("bad")
 
@@ -53,7 +64,7 @@ class TopologyTests(CatalogTestCase):
             {"name": "upgrade", "topology": "pg_to_pg", "versions": {"src": "13", "dst": "17"}},
             {"name": "same", "topology": "pg_to_pg", "versions": {"src": "13", "dst": "13"}},
         ]
-        with patch.dict(self.batch_config, matrix=items):
+        with patch.dict(self.suite_lists, matrix=items):
             upgrade = self.render("matrix", "upgrade")
             same = self.render("matrix", "same")
         self.assertEqual(upgrade["postgres-src"]["image"], "postgis/postgis:13-3.4")
@@ -85,7 +96,7 @@ class TopologyTests(CatalogTestCase):
     def test_invalid_overrides_and_names(self):
         item = {"name": "pg", "topology": "pg_to_pg", "versions": {"src": "13", "dst": "17"}}
         with self.assertRaisesRegex(ValueError, "duplicate suite name"):
-            suites.select_suites(["batch"], {"batch": [item, item]})
+            suites.select_suites(["runner"], {"runner": [item, item]})
         for key in ["name", "template", "engine", "version", "image"]:
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "cannot override"):
                 compose.render_suite(dict(item, overrides={"src": {key: "bad"}}), self.topologies, self.images)
@@ -101,14 +112,14 @@ class TopologyTests(CatalogTestCase):
     def test_cycle_topologies_match_dts_tasks(self):
         cases = {"two_way": "basic", "star": "star", "mesh": "net"}
         for engine, suite, directory in [
-            ("pg", "pg_to_pg", "pg_to_pg/cdc"),
-            ("mysql", "mysql_to_mysql", "mysql_to_mysql/cdc"),
+            ("pg", "pg_to_pg_variants", "pg_to_pg/cdc"),
+            ("mysql", "mysql_to_mysql_variants", "mysql_to_mysql/cdc"),
             ("redis", "redis_to_redis", "redis_to_redis/cdc/7_0"),
         ]:
             for shape, case in cases.items():
                 name = f"{engine}_{shape}"
                 with self.subTest(topology=name):
-                    self.assertIn(name, [item["topology"] for item in self.batch_config[suite]])
+                    self.assertIn(name, [item["topology"] for item in self.suite_lists[suite]])
                     roles, links = resolve_topology(name, self.topologies)
                     path = paths.FIXTURES / directory / f"cycle_{case}_test"
                     tasks = []
@@ -122,33 +133,33 @@ class TopologyTests(CatalogTestCase):
                     self.assertEqual(set(roles), {node for task in tasks for node in task})
 
     def test_shared_clusters_and_roles(self):
-        self.assertEqual(list(self.render("redis_to_redis_rebloom")), ["redis-rebloom"])
+        rebloom = "redis_2_6_3_to_redis_2_6_3_rebloom"
+        self.assertEqual(list(self.render("redis_to_redis_versions", rebloom)), ["redis-rebloom"])
         self.assertEqual(len(self.render("mongo_to_mongo", "mongo_7_0_sharding_to_mongo_7_0_sharding")), 10)
-        self.assertEqual(len(self.render("redis_to_redis_check", "redis_7_0_cluster_to_redis_7_0_cluster_check")), 8)
-        item = self.batch_config["redis_to_redis_rebloom"][0]
+        self.assertEqual(len(self.render("redis_to_redis_check_tls", "redis_7_0_cluster_to_redis_7_0_cluster_check")), 8)
+        item = next(i for i in self.suite_lists["redis_to_redis_versions"] if i["name"] == rebloom)
         with patch.dict(item["versions"], dst="2.6.4"):
             with self.assertRaisesRegex(ValueError, "conflicting versions"):
-                self.render("redis_to_redis_rebloom")
+                self.render("redis_to_redis_versions", rebloom)
         with patch.dict(item, overrides={"src": {"ports": {"client": 7000}}}):
             with self.assertRaisesRegex(ValueError, "conflicting definitions"):
-                self.render("redis_to_redis_rebloom")
+                self.render("redis_to_redis_versions", rebloom)
 
-    def test_builtin_configs_use_no_yaml_references(self):
-        for filename in ("topologies.yaml", "test_suites.yaml", "images.yaml"):
-            with self.subTest(filename=filename):
-                tokens = yaml.scan((paths.SCRIPTS / filename).read_text(encoding="utf-8"))
-                for token in tokens:
+    def test_suite_and_image_configs_use_no_yaml_references(self):
+        suites_yaml = (paths.SCRIPTS / "test_suites.yaml").read_text(encoding="utf-8")
+        images_yaml = paths.TOPOLOGIES.read_text(encoding="utf-8").split("\ntopologies:", 1)[0]
+        for section, text in (("suites", suites_yaml), ("images", images_yaml)):
+            with self.subTest(section=section):
+                for token in yaml.scan(text):
                     self.assertNotIsInstance(token, (yaml.tokens.AnchorToken, yaml.tokens.AliasToken))
 
-    def test_independent_topology_clusters(self):
-        raw = load_mapping(paths.SCRIPTS / "topologies.yaml")
-        src = raw["pg_to_pg"]["clusters"]["src"]
-        self.assertEqual(src["name"], "postgres-src")
-        self.assertEqual(src["template"], "postgres")
+    def test_suite_overrides_do_not_mutate_aliased_clusters(self):
+        src = self.cluster("pg_to_pg", "src")
+        self.assertIs(src, self.cluster("pg_star", "node1"))
+        mock = self.render("mock_test_pg", "mock_test_pg_13_to_pg_13")
+        self.assertEqual(mock["postgres-src"]["ports"], ["6433:5432"])
 
-        src["ports"]["postgres"] = 6433
-        star = next(i for i in self.batch_config["pg_to_pg"] if i["topology"] == "pg_star")
-        services = compose.render_suite(star, raw, self.images)
+        services = self.render("pg_to_pg_variants", "pg_13_to_pg_13_star")
         self.assertEqual(list(services), ["postgres-src", "postgres-dst", "postgres-node3"])
         self.assertEqual(services["postgres-src"]["ports"], ["5433:5432"])
 
@@ -181,12 +192,12 @@ class TopologyTests(CatalogTestCase):
                     self.render("mysql_to_mysql_check")
         for versions in [{"src": "13"}, {"src": "13", "dst": "17", "extra": "13"}]:
             item = {"topology": "pg_to_pg", "versions": versions}
-            with self.subTest(versions=versions), patch.dict(self.batch_config, bad=[item]):
+            with self.subTest(versions=versions), patch.dict(self.suite_lists, bad=[item]):
                 with self.assertRaisesRegex(ValueError, "specify versions"):
                     self.render("bad")
 
     def test_topology_requires_explicit_versions(self):
-        with patch.dict(self.batch_config, bad=[{"topology": "pg_to_pg", "version": "13"}]):
+        with patch.dict(self.suite_lists, bad=[{"topology": "pg_to_pg", "version": "13"}]):
             with self.assertRaisesRegex(ValueError, "requires versions"):
                 self.render("bad")
 
@@ -197,7 +208,7 @@ class TopologyTests(CatalogTestCase):
             ({"topology": "unknown", "versions": {}}, "unknown topology"),
 
         ]:
-            with self.subTest(item=item), patch.dict(self.batch_config, bad=[item]):
+            with self.subTest(item=item), patch.dict(self.suite_lists, bad=[item]):
                 with self.assertRaisesRegex(ValueError, error):
                     self.render("bad")
 
@@ -208,6 +219,6 @@ class TopologyTests(CatalogTestCase):
         with patch.dict(self.cluster("redis_cluster_to_cluster", "src"), clear=True,
                         name="redis-source-cluster", template="redis-cluster", engine="redis", port=26361):
             with self.assertRaisesRegex(ValueError, "bus_port"):
-                self.render("redis_to_redis_check", "redis_7_0_cluster_to_redis_7_0_cluster_check")
+                self.render("redis_to_redis_check_tls", "redis_7_0_cluster_to_redis_7_0_cluster_check")
         with self.assertRaisesRegex(ValueError, "duplicate YAML key"):
             yaml.load("db: []\ndb: []", Loader=UniqueLoader)

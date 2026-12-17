@@ -5,8 +5,7 @@ import signal
 import subprocess
 import sys
 
-import yaml
-
+from integration import console
 from integration.cli import main
 
 if __name__ == "__main__":
@@ -15,5 +14,6 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         sys.exit(130)
-    except (ValueError, OSError, yaml.YAMLError, subprocess.CalledProcessError) as exc:
-        sys.exit(f"Error: {exc}")
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        console.status(f"❌ Error: {exc}", console.RED)
+        sys.exit(1)
