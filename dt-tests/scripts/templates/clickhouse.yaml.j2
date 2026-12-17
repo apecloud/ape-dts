@@ -1,0 +1,23 @@
+{% set admin = accounts.get("admin", {}) %}
+{{ name }}:
+  image: {{ image | tojson }}
+  container_name: {{ name }}-it
+  environment:
+    CLICKHOUSE_USER: {{ admin.username | default("admin") | compose }}
+    CLICKHOUSE_PASSWORD: {{ admin.password | compose if admin else 123456 }}
+    CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+  ports:
+    - "{{ ports.http }}:8123"
+    - "{{ ports.native }}:9000"
+  healthcheck:
+    test:
+      - CMD
+      - wget
+      - --no-verbose
+      - --tries=1
+      - --spider
+      - http://localhost:8123/ping
+    timeout: 5s
+    retries: 5
+    start_period: 20s
+    interval: 5s

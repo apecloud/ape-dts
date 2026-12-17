@@ -1,0 +1,11 @@
+{% set admin = accounts.get("admin", {}) %}
+{{ name }}:
+  image: {{ image | tojson }}
+  container_name: {{ name }}-it
+  environment:
+    MINIO_ROOT_USER: {{ admin.username | default("root") | compose }}
+    MINIO_ROOT_PASSWORD: {{ admin.password | default("Drds123456") | compose }}
+  command: server /data --console-address :9001
+  ports:
+    - "{{ ports.api }}:9000"
+    - "{{ ports.console }}:9001"
