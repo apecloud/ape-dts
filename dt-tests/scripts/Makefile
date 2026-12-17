@@ -1,9 +1,8 @@
 PYTHON ?= python3
 VENV := .venv
 PY := $(VENV)/bin/python
-WORKFLOW := ../../.github/workflows/integration-tests.yml
 
-.PHONY: help check-python install check-deps check test workflow check-workflow
+.PHONY: help check-python install check-deps check test
 
 help:
 	@echo "check-python   Verify Python 3.10+"
@@ -11,8 +10,6 @@ help:
 	@echo "check-deps     Verify installed packages"
 	@echo "check          Validate the environment and all suites"
 	@echo "test           Run Python unit tests"
-	@echo "workflow       Regenerate the GitHub Actions job tree"
-	@echo "check-workflow Verify the checked-in workflow matches test_suites.yaml"
 
 check-python:
 	@$(PYTHON) -c 'import sys; print(sys.version); sys.version_info >= (3, 10) or sys.exit("Python 3.10+ required")'
@@ -39,17 +36,8 @@ check-deps: check-python
 	@$(PY) -c 'import dotenv, jinja2, yaml; print("Jinja2", jinja2.__version__, "PyYAML", yaml.__version__)'
 	@$(PY) -m pip check
 
-check: check-workflow
+check: check-deps
 	$(PY) integration_test.py validate
-
-workflow: check-deps
-	@set -e; trap 'rm -f $(WORKFLOW).tmp' EXIT; \
-	$(PY) integration_test.py workflow > $(WORKFLOW).tmp; \
-	mv $(WORKFLOW).tmp $(WORKFLOW)
-
-check-workflow: check-deps
-	@$(PY) integration_test.py workflow | diff -u $(WORKFLOW) - || \
-		{ echo "Run make -C dt-tests/scripts workflow and commit the result" >&2; exit 1; }
 
 test: check-deps
 	$(PY) -m unittest discover -s tests -t . -v

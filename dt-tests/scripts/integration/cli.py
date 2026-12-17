@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from . import compose, docker, paths, runner, suites, task_config, workflow
+from . import compose, docker, paths, runner, suites, task_config
 from .config import load_catalog, load_mapping
 from .topology import resolve_suite
 
@@ -43,11 +43,11 @@ def normalize_actions(argv, actions, parser):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    actions = ["list", "list-batches", "list-suites", "list-cases", "workflow", "filter", "render", "generate",
+    actions = ["list", "list-batches", "list-suites", "list-cases", "ci-matrix", "filter", "render", "generate",
                "validate", "up", "wait", "test", "logs", "down", "run"]
     parser.add_argument("action", choices=actions,
                         help="run prepares, tests and cleans up each suite; test reuses a saved suite; "
-                             "workflow prints the GitHub Actions job tree as YAML")
+                             "ci-matrix prints runnable suites as GitHub Actions matrix JSON")
     parser.add_argument("batch_names", nargs="*", metavar="batch",
                         help="batch names, or 'all' for all enabled suites with run")
     parser.add_argument("--batch", "--suite-batch", action="append", default=[], help="batch name (repeatable)")
@@ -89,15 +89,12 @@ def parse_args(argv=None):
         parser.error("--json requires list-batches or list-suites")
     if args.action == "list-suites" and len(args.batch_names) != 1:
         parser.error("list-suites requires exactly one batch")
-    if args.action == "workflow":
-        if args.batch_names or args.suite:
-            parser.error("workflow requires the complete batch catalog")
-    elif args.action == "render":
+    if args.action == "render":
         if args.topo is not None and args.batch_names:
             parser.error("use --topo without a batch name")
         if args.topo is None and len(args.batch_names) != 1:
             parser.error("select one batch, topology or suite and use --suite to narrow the selection")
-    elif not args.batch_names and (args.action not in ("validate", "generate", "list", "list-batches") or args.suite):
+    elif not args.batch_names and (args.action not in ("validate", "generate", "list", "list-batches", "ci-matrix") or args.suite):
         parser.error("select a batch (see 'list-batches')")
     return args
 
@@ -189,10 +186,7 @@ def main(argv=None):
         )]
     else:
         selected = suites.select_suites(names, batch_config, args.suite)
-    if args.action == "workflow":
-        print(workflow.render_workflow(suites.group_suites(selected, topologies)), end="")
-        return
-    if args.action in ("list-batches", "list-suites"):
+    if args.action in ("list-batches", "list-suites", "ci-matrix"):
         suites.discovery(args.action, selected, args.json, topologies)
         return
     if args.action in ("run", "test", "list-cases"):

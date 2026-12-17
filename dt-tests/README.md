@@ -96,21 +96,19 @@ For debugging, `up` already waits for readiness. Use `wait` to check again.
 "$py" integration_test.py down "$batch" --suite "$suite" --run-dir debug-70
 ```
 
-### GitHub Actions job tree
+### GitHub Actions suite discovery
 
-Each top-level key in [test_suites.yaml](scripts/test_suites.yaml) is a suite batch.
-Each list entry is a suite, and its `cases` are nextest filters. On the Actions
-summary, each batch is a separate parent job that validates its configuration.
-Its suites can then run in parallel on separate GitHub-hosted runners. Each suite
-cleans up its own containers and uploads its logs and results. Suite checks on
-the PR are named `batch / suite`.
+The [integration workflow](../.github/workflows/integration-tests.yml) discovers
+suites from [test_suites.yaml](scripts/test_suites.yaml) at runtime. Each top-level
+key is a suite batch. Each enabled suite with `cases` gets a separate runner and a
+`batch / suite` check. Suites can run in parallel, including those in the same batch.
+Each suite removes its containers and uploads its own logs and results.
 
-After adding, renaming, enabling, disabling or removing suites, run
-`make -C dt-tests/scripts workflow` from the repository root and commit the
-generated [workflow](../.github/workflows/integration-tests.yml). Edit the
-[template](scripts/templates/integration-tests.yml.j2) to change the tree or
-the [suite action](../.github/actions/integration-suite/action.yml) to change
-the test steps. `make -C dt-tests/scripts check-workflow` checks for stale jobs.
+Edit the suite catalog to change the matrix. Preview it from `dt-tests/scripts/`
+with `.venv/bin/python integration_test.py ci-matrix`. The optional per-suite
+boolean `ci.classic_docker_image_store` defaults to `false`. Set it to `true` for
+legacy images such as `redis:2.8.23` that require the classic Docker image store in CI.
+It does not change local Docker settings.
 
 ### Python script layout
 

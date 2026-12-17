@@ -24,7 +24,7 @@ class TopologyTests(CatalogTestCase):
                 self.assertEqual(self.render(batch), {})
                 continue
             for item in items:
-                self.assertEqual(item.keys() - {"cases", "overrides", "enabled"}, {"name", "topology", "versions"})
+                self.assertEqual(item.keys() - {"cases", "overrides", "enabled", "ci"}, {"name", "topology", "versions"})
 
     def test_builtin_item_names_include_versions(self):
         for batch, items in self.batch_config.items():

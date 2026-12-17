@@ -92,19 +92,17 @@ suite=redis_7_0_to_redis_7_0
 "$py" integration_test.py down "$batch" --suite "$suite" --run-dir debug-70
 ```
 
-### GitHub Actions 任务树
+### GitHub Actions 动态发现套件
 
-[test_suites.yaml](scripts/test_suites.yaml) 的顶层键是套件批次（suite batch），
-每个数组元素是一个套件（suite），`cases` 是该套件的 nextest 筛选条件。
-Summary 中每个批次是一个独立的父任务，负责校验配置。通过后，各套件可在独立的
-GitHub 托管 runner 上并行运行，分别清理容器、上传日志和结果。
-PR 中套件检查以 `batch / suite` 命名。
+[集成测试工作流](../.github/workflows/integration-tests.yml) 在运行时读取
+[test_suites.yaml](scripts/test_suites.yaml)。顶层键是套件批次（suite batch），数组中的每一项
+是一个套件（suite）。每个启用且配置了 `cases` 的套件都会获得独立的 runner，PR 检查名为
+`batch / suite`。同一批次内的套件也可以并行运行，分别清理容器并上传日志和结果。
 
-增删、重命名或启停套件后，在仓库根目录运行 `make -C dt-tests/scripts workflow`，
-将生成的[工作流](../.github/workflows/integration-tests.yml) 一并提交。
-调整依赖关系时修改[模板](scripts/templates/integration-tests.yml.j2)，调整测试步骤时修改
-[套件的共享操作](../.github/actions/integration-suite/action.yml)。
-`make -C dt-tests/scripts check-workflow` 可检查生成文件是否与配置一致。
+增删套件只需修改配置文件。在 `dt-tests/scripts/` 下执行
+`.venv/bin/python integration_test.py ci-matrix` 可以预览矩阵。
+套件级布尔选项 `ci.classic_docker_image_store` 默认为 `false`。对 `redis:2.8.23`
+等需要传统镜像存储的旧镜像，将其设为 `true`。该选项只影响 CI，不修改本地 Docker 设置。
 
 ### Python 脚本结构
 

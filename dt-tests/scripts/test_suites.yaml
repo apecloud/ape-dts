@@ -466,6 +466,9 @@ mongo_to_mongo_precheck:
 
 redis_to_redis:
   - name: redis_2_8_to_redis_2_8
+    # redis:2.8.23 uses a legacy application/octet-stream image config.
+    ci:
+      classic_docker_image_store: true
     topology: redis_to_redis
     versions:
       src: "2.8"

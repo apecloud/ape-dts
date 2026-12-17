@@ -58,15 +58,20 @@ def merge_overrides(target, changes):
 def resolve_suite(suite, topologies):
     if not isinstance(suite.get("enabled", True), bool):
         raise ValueError("enabled must be a boolean")
+    ci = suite.get("ci", {})
+    if not isinstance(ci, dict) or ci.keys() - {"classic_docker_image_store"}:
+        raise ValueError("ci must be a mapping with only classic_docker_image_store")
+    if not isinstance(ci.get("classic_docker_image_store", False), bool):
+        raise ValueError("ci.classic_docker_image_store must be a boolean")
     if "cases" in suite:
         cases = suite["cases"]
         if not isinstance(cases, list) or not cases or not all(
             isinstance(case, str) and case.strip() for case in cases
         ):
             raise ValueError("cases must be a non-empty list of nextest filters")
-        if suite.keys() - {"name", "enabled"} == {"cases"}:
+        if suite.keys() - {"name", "enabled", "ci"} == {"cases"}:
             return ResolvedTopology({}, [], {})
-    if suite.keys() - {"name", "cases", "overrides", "enabled"} != {"topology", "versions"}:
+    if suite.keys() - {"name", "cases", "overrides", "enabled", "ci"} != {"topology", "versions"}:
         raise ValueError("each topology requires versions for each cluster role")
     roles, links = resolve_topology(suite["topology"], topologies)
     versions = suite["versions"]

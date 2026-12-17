@@ -108,6 +108,19 @@ def group_suites(selected, topologies):
 
 def discovery(action, selected, as_json, topologies):
     grouped = group_suites(selected, topologies)
+    if action == "ci-matrix":
+        # Keep credentials and the rest of the suite config out of job outputs.
+        jobs = [
+            {
+                "batch": batch,
+                "suite": name,
+                "classic_docker_image_store": suite.get("ci", {}).get("classic_docker_image_store", False),
+            }
+            for batch, suite_list in grouped.items()
+            for name, suite in suite_list
+        ]
+        print(json.dumps({"include": jobs}))
+        return
     if action == "list-batches" and not as_json:
         for batch, suite_list in grouped.items():
             print(batch)
