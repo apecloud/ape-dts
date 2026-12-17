@@ -73,6 +73,17 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Verify the repository toolchain before caching
+        run: |
+          # The repository pin can select a different toolchain from stable.
+          if ! (rustc -vV && cargo -V && rustup component list --installed); then
+            echo "::warning::Retrying the repository toolchain with a clean rustup home"
+            export RUSTUP_HOME="$RUNNER_TEMP/integration-rustup"
+            echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+            rustc -vV
+            cargo -V
+          fi
+
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
         with:

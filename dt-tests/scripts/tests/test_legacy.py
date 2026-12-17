@@ -120,6 +120,12 @@ class LegacyTests(CatalogTestCase):
         # Runners now select the services previously gated by Compose profiles.
         for spec in legacy.values():
             spec.pop("profiles", None)
+            # Require TCP so the socket-only MySQL init server cannot pass the probe.
+            probe = spec.get("healthcheck", {}).get("test", [])
+            if probe[:3] == ["CMD", "mysqladmin", "ping"]:
+                probe[probe.index("-h") + 1] = "127.0.0.1"
+            elif probe == ["CMD-SHELL", "mysql -uroot -p123456 -e 'SELECT 1'"]:
+                probe[1] = "mysql -h 127.0.0.1 -uroot -p123456 -e 'SELECT 1'"
         seen = set()
         for runner, items in self.suite_lists.items():
             for item in items:

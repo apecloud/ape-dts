@@ -26,9 +26,9 @@
 
   healthcheck:
 {% if admin %}
-    test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysql -uroot -e 'SELECT 1'"]
+    test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysql -h 127.0.0.1 -uroot -e 'SELECT 1'"]
 {% else %}
-    test: ["CMD-SHELL", "mysql -uroot -p123456 -e 'SELECT 1'"]
+    test: ["CMD-SHELL", "mysql -h 127.0.0.1 -uroot -p123456 -e 'SELECT 1'"]
 {% endif %}
     timeout: 5s
     retries: 24
@@ -52,7 +52,7 @@
     - --collation-server={{ collation | default(default_charset ~ "_general_ci") }}
 
   healthcheck:
-    test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", {{ ("-p" ~ password) | compose }}]
+    test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u", "root", {{ ("-p" ~ password) | compose }}]
     timeout: 5s
     retries: 5
     start_period: 20s
