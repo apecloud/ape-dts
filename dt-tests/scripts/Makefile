@@ -33,7 +33,7 @@ check-deps: check-python
 		echo "$$installed" | grep -Fixq "$$requirement" || \
 			{ echo "Missing $$requirement. Run make install" >&2; exit 1; }; \
 	done < requirements.txt
-	@$(PY) -c 'import dotenv, jinja2, yaml; print("Jinja2", jinja2.__version__, "PyYAML", yaml.__version__)'
+	@$(PY) -c 'import dotenv, jinja2, psutil, yaml; print("Jinja2", jinja2.__version__, "PyYAML", yaml.__version__, "psutil", psutil.__version__)'
 	@$(PY) -m pip check
 
 check: check-deps

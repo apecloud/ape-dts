@@ -61,9 +61,16 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn("Wrote ", output)
         self.assertRegex(output, r"::group::✅ Redis 7\.0 standalone .* \(\d+\.\ds\)")
         self.assertLess(output.index("::endgroup::"), output.index("Suite summary"))
+        self.assertLess(output.index("Suite summary"), output.index("Machine resources"))
+        report = run_cli("ci-summary", *self.args)
+        self.assertIn("| Resource | Capacity | Average | P80 | P95 | Peak | Final |", report)
+        self.assertLess(report.index(self.suite), report.index("Machine resources"))
+        self.assertLess(report.index("Machine resources"), report.index("</details>"))
+        self.assertTrue((self.directory.parent / "resources.csv").is_file())
         log = (self.directory / "logs/suite.log").read_text()
         self.assertIn(self.suite, log)
         self.assertNotIn("::group::", log)
+        self.assertNotIn("Machine resources", log)
         self.assertNotIn("\x1b", log)
         self.assertIn("include", json.loads(run_cli("ci-matrix", self.runner)))
 
@@ -170,6 +177,8 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("::group::✅", second)
         self.assertIn("running case in second", second)
         self.assertIn("Suite summary · 1/2 passed", table)
+        self.assertEqual(table.count("Machine resources"), 1)
+        self.assertTrue((paths.RUNS / "local/example/resources.json").is_file())
         self.assertEqual(order, [(self.suite, action) for action in ("up", "test", "logs", "down")]
                          + [("second", action) for action in ("up", "test", "down")])
         for name, expected in [(self.suite, "failed"), ("second", "passed")]:
@@ -189,6 +198,28 @@ class RunnerTests(unittest.TestCase):
         skipped = json.loads((directory / (self.suite + "_two_way") / "results/summary.json").read_text())
         self.assertEqual(skipped["status"], "skipped")
         self.assertEqual(skipped["reason"], "Cleanup failed")
+
+    def test_multiple_runners_share_one_host_report(self):
+        config = self.root / "suites.yaml"
+        config.write_text(yaml.safe_dump({
+            name: {"suites": [{"name": name, "cases": ["test(=one)"]}]} for name in ("one", "two")
+        }))
+        args = ["one", "two", "--config", str(config), "--run-dir", "local"]
+        self.assertEqual(run_cli("run", *args).count("Machine resources"), 1)
+        directory = paths.RUNS / "local"
+        self.assertEqual(list(directory.rglob("resources.json")), [directory / "resources.json"])
+        self.assertEqual(run_cli("ci-summary", *args).count("Machine resources"), 1)
+
+    @patch("integration.resources.psutil.virtual_memory", side_effect=OSError)
+    def test_monitor_failure_preserves_results(self, _):
+        with patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertIn("1/1 passed", run_cli("run", *self.args))
+            self.assertIn("Machine resource statistics unavailable", err.getvalue())
+            self.nextest.side_effect = KeyboardInterrupt
+            with self.assertRaises(KeyboardInterrupt):
+                run_cli("run", *self.args)
+        result = json.loads((self.directory / "results/summary.json").read_text())
+        self.assertEqual(result["reason"], "Tests: Interrupted")
 
     def test_cleanup_error_preserves_startup_failure(self):
         self.manage.side_effect = [ValueError("db exited"), None, ValueError("network busy")]

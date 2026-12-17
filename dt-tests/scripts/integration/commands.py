@@ -7,6 +7,7 @@ import yaml
 
 from . import compose, console, docker, paths, suite_log, suites, summary, task_config
 from .config import convert_legacy_deployments, load_mapping, load_runners, load_topologies
+from .resources import ResourceMonitor
 from .runner import CleanupError, execute_suite, list_cases
 from .topology import resolve_suite
 
@@ -89,6 +90,9 @@ def run_suites(args, run, selected, descriptions, topologies, images):
     failures = []
     previous_runner = None
     stopped = "Run stopped"
+    monitor = ResourceMonitor()
+    runner_dir = None
+    monitor.start()
     try:
         try:
             images, tasks = load_inputs(args, topologies, images)
@@ -107,6 +111,7 @@ def run_suites(args, run, selected, descriptions, topologies, images):
                 output = paths.compose_path(args.run_dir if reuse else run, entry.runner, entry.name)
                 if reuse and not output.is_file():
                     raise ValueError(f"missing saved environment: {output}")
+                runner_dir = output.parent.parent
                 with suite_log.record(output.parent, entry, result):
                     expression, services = process_suite(args, run, entry, topologies, images, tasks, output)
                     execute_suite(output, expression, services, args, result)
@@ -127,15 +132,25 @@ def run_suites(args, run, selected, descriptions, topologies, images):
                 if output is not None and result.duration_seconds is not None:
                     result.save(output.parent)
     finally:
+        report = monitor.finish()
         for result in results:
             if result.status == "skipped":
                 result.reason = stopped
         summary.print_local(selected, results)
+        if report:
+            summary.print_resources(report)
+        else:
+            console.status("⚠️  Machine resource statistics unavailable", console.YELLOW)
         # Replace stale results even if setup failed or the run stopped early.
         if args.action == "run":
             for entry, result in zip(selected, results):
                 if result.duration_seconds is None:
-                    result.save(paths.compose_path(run, entry.runner, entry.name).parent)
+                    directory = paths.compose_path(run, entry.runner, entry.name).parent
+                    result.save(directory)
+                    runner_dir = directory.parent
+        if runner_dir:
+            multiple = len({entry.runner for entry in selected}) > 1
+            monitor.save(runner_dir.parent if multiple else runner_dir)
     if failures:
         raise ValueError("failed suites: " + ", ".join(failures))
 

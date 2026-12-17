@@ -122,6 +122,8 @@ jobs:
           # Preserve the runner and suite directories when merging reports.
           path: |
             dt-tests/runs/ci/*/*/results/summary.json
+            dt-tests/runs/ci/*/resources.json
+            dt-tests/runs/ci/*/resources.csv
             dt-tests/runs/ci/*/logs-id
           if-no-files-found: ignore
 

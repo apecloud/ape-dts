@@ -81,12 +81,69 @@ def print_local(selected, results):
         rows.append(row(name, entry.config, result))
 
     console.status(f"\n📊 Suite summary · {passed}/{len(rows)} passed")
-    widths = [max(map(width, column)) for column in zip(COLUMNS, *rows)]
-    for index, cells in enumerate([COLUMNS, *rows]):
+    print_table(COLUMNS, rows)
+
+
+def print_table(columns, rows, markdown=False):
+    if markdown:
+        print("| " + " | ".join(columns) + " |")
+        print("|" + " --- |" * len(columns))
+        for cells in rows:
+            print("| " + " | ".join(escape(cell).replace("|", "&#124;") for cell in cells) + " |")
+        return
+    widths = [max(map(width, column)) for column in zip(columns, *rows)]
+    for index, cells in enumerate([columns, *rows]):
         print(" | ".join(cell + " " * (size - width(cell)) for cell, size in zip(cells, widths)).rstrip())
         if index == 0:
             print("-+-".join("-" * size for size in widths))
     print(flush=True)
+
+
+def print_resources(report, markdown=False):
+    def gib(size):
+        return f"{size / 2**30:.2f} GiB"
+
+    title = (f"🖥️ Machine resources · {report['duration_seconds']:.1f}s · "
+             f"{report['samples']} samples · {report['interval_seconds']}s interval")
+    if markdown:
+        print(f"\n**{title}**\n")
+    else:
+        console.status(title)
+    rows = []
+    for name, capacity in (
+        ("CPU", f"{report['cpus']} vCPUs"),
+        ("Memory", gib(report["memory_bytes"])),
+        ("Swap", gib(report["swap_bytes"])),
+        ("Disk", gib(report["disk_bytes"])),
+    ):
+        if name == "Swap" and not report["swap_bytes"]:
+            continue
+        values = report["usage"][name.lower() + "_percent"]
+        cells = [f"{values[key]:.1f}%" for key in ("average", "p80", "p95", "peak", "final")]
+        rows.append((name, capacity, *cells))
+    print_table(("Resource", "Capacity", "Average", "P80", "P95", "Peak", "Final"), rows, markdown)
+    if markdown:
+        print()
+    print(f"Min available · Memory {gib(report['min_memory_available_bytes'])} · "
+          f"Disk {gib(report['min_disk_free_bytes'])} · Disk growth {gib(report['disk_growth_bytes'])}")
+    totals = report["io"]
+    items = [f"{label} {gib(totals[key])}" for key, label in (
+        ("read_bytes", "Disk read"), ("write_bytes", "Disk write"),
+        ("bytes_recv", "Network RX"), ("bytes_sent", "Network TX"),
+    ) if key in totals]
+    if items:
+        print(("\n" if markdown else "") + " · ".join(items))
+    print(flush=True)
+
+
+def saved_resources(directory):
+    path = directory / "resources.json"
+    if not path.is_file():
+        return
+    try:
+        print_resources(json.loads(path.read_text(encoding="utf-8")), markdown=True)
+    except (OSError, ValueError, TypeError, KeyError):
+        print("\n⚠️ Machine resource statistics unavailable\n")
 
 
 def log_link(directory):
@@ -124,11 +181,11 @@ def print_summary(run, grouped, descriptions):
         print("<details open>")
         title = with_description(f"{icon} <code>{runner}</code>", escape(descriptions[runner]))
         print(f"<summary>{title} · {passed}/{len(suites)} passed</summary>\n")
-        print("| " + " | ".join(COLUMNS) + " |")
-        print("|" + " --- |" * len(COLUMNS))
-        for cells in rows:
-            print("| " + " | ".join(escape(cell).replace("|", "&#124;") for cell in cells) + " |")
+        print_table(COLUMNS, rows, markdown=True)
+        saved_resources(paths.RUNS / run / runner)
         link = log_link(paths.RUNS / run / runner)
         if link:
             print(f"\n{link}")
         print("\n</details>\n")
+    if len(grouped) > 1:
+        saved_resources(paths.RUNS / run)

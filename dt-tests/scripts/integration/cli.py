@@ -85,6 +85,7 @@ COMMANDS = {
         "--keep-going continues to later suites after a test failure, but cleanup failure stops the run. "
         "--no-fail-fast continues within the current suite. Use --show-test-output for passing test output. "
         "The final table shows each suite, its description, result, duration and any failure or skip reason. "
+        "A host resource summary follows with average, P80, P95, peak and final usage sampled every 5 seconds. "
         "Follow logs/suite.log during a run. GitHub Actions groups each suite's output after cleanup. "
         "Use run all only for a full regression run. See logs/compose.log, logs/nextest.log and results/summary.json. "
         "On failure, --log-tail limits the Docker logs collected per service (default 200 lines).",
@@ -106,7 +107,8 @@ COMMANDS = {
         SINGLE_SUITE + " [--no-fail-fast] [--show-test-output]", "Test one running suite using its saved task INIs.",
         "Run up first. Services stay running. --no-fail-fast runs the remaining tests after a failure. "
         "--show-test-output includes successful test output. The final table includes the failure reason if any. "
-        "See logs/suite.log, logs/nextest.log and results/summary.json.",
+        "See logs/suite.log, logs/nextest.log and results/summary.json. "
+        "The machine resource table covers this test invocation.",
         (f"test {DEBUG} --show-test-output",),
     ),
     "logs": Command(
@@ -131,7 +133,8 @@ COMMANDS = {
     "ci-summary": Command(
         "[RUNNER ...] [--suite NAME] --run-dir ID", "Print saved test results as a Markdown table per runner.",
         "Reads results/summary.json for the selected runnable suites. Shows descriptions, durations, failure reasons, "
-        "missing results and skipped suites. Select the same suites as the run.",
+        "missing results and skipped suites. Includes machine usage from resources.json when available. "
+        "Select the same suites as the run.",
         (f"ci-summary {REDIS} --run-dir demo", "ci-summary --run-dir ci"),
     ),
 }

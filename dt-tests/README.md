@@ -108,16 +108,27 @@ description and reason for failure or skipping. Failures identify setup, contain
 or cleanup. If cleanup also fails, the table shows both errors. See the logs below for details.
 Set `NO_COLOR=1` to disable colors in terminals and GitHub Actions.
 
+The machine resource table covers the entire `run` or `test` command, including any container
+startup and cleanup. A background thread samples the host every 5 seconds and once at the end.
+Average, P80 and P95 are weighted by interval duration. For example, CPU P95 of 82% means CPU
+usage was at or below 82% for at least 95% of the sampled time. Peak is the highest observed
+value. Short spikes can be missed. Disk space refers to the filesystem containing `dt-tests`.
+Disk and network I/O totals include other host activity. Missing metrics do not fail tests.
+
 `run`, `up` and `down` retry failed startup or cleanup up to three times after the first attempt,
 waiting 1, 2 and 3 seconds. The readiness timeout (`--timeout`, default 120 seconds) applies to each
 startup attempt. These retries do not rerun tests.
 
 ## Run directories
 
-Git ignores `dt-tests/runs/<run-id>/<runner>/<suite>/`. Pass only the directory name to `--run-dir`.
+Git ignores `dt-tests/runs/`. Pass only the directory name to `--run-dir`.
 Start with a letter or digit. Underscores, dots and hyphens are also allowed after the first character.
 `generate`, `up` and `run` default to a timestamp. When reusing an environment, omit the ID only
 if exactly one saved project matches.
+
+`resources.json` (summary) and `resources.csv` (samples) live in `dt-tests/runs/<run-id>/<runner>/`.
+One command spanning multiple runners saves a single pair under `dt-tests/runs/<run-id>/`.
+GitHub Actions uploads both in each runner's results artifact and shows host usage after its suite table.
 
 The quick start produces the following layout. One case is shown. Files appear as their respective steps run.
 
