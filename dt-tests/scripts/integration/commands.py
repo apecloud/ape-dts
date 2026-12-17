@@ -5,7 +5,7 @@ from datetime import datetime
 
 import yaml
 
-from . import compose, console, docker, paths, suites, summary, task_config
+from . import compose, console, docker, paths, suite_log, suites, summary, task_config
 from .config import convert_legacy_deployments, load_mapping, load_runners, load_topologies
 from .runner import CleanupError, execute_suite, list_cases
 from .topology import resolve_suite
@@ -42,23 +42,18 @@ def saved_environment(args):
         docker.manage(args.action, path, args.timeout)
 
 
-def process_suite(args, run, entry, topologies, images, tasks):
+def process_suite(args, run, entry, topologies, images, tasks, output=None):
     runner, name, suite = entry
     if args.action == "list":
         suites.describe_suite(runner, name, suite, topologies)
         return
     resolved = resolve_suite(suite, topologies)
-    if args.action == "test":
-        # Reuse the exact INIs saved by up, even if the catalog changed.
-        output = paths.compose_path(args.run_dir if resolved.clusters else run, runner, name)
-        if resolved.clusters and not output.is_file():
-            raise ValueError(f"missing saved environment: {output}")
-    else:
+    if args.action != "test":
         services = compose.render_services(resolved.clusters, images)
         rendered = task_config.render_tasks(tasks, suite.get("topology"), resolved)
         if args.action in ("validate", "filter"):
             return
-        output = paths.compose_path(run, runner, name)
+        output = output or paths.compose_path(run, runner, name)
         document = compose.compose_document(output, suite, services)
         if args.action == "render":
             print(yaml.safe_dump(document, sort_keys=False), end="")
@@ -73,9 +68,76 @@ def process_suite(args, run, entry, topologies, images, tasks):
         elif args.action != "run":
             print(f"Skipped {runner} / {name}: no services")
     if args.action in ("run", "test"):
-        title = f"🧪 runs/{output.parent.relative_to(paths.RUNS)}"
-        console.status(suites.with_description(title, suite.get("description")))
-        execute_suite(output, suites.nextest_filter([suite]), bool(resolved.clusters), args)
+        return suites.nextest_filter([suite]), bool(resolved.clusters)
+
+
+def load_inputs(args, topologies, images):
+    needs_tasks = args.action in ("generate", "up", "validate", "run")
+    if args.images and args.action not in ("list", "test"):
+        images = load_mapping(args.images)
+    builtins = {}
+    if args.topologies.resolve() != paths.TOPOLOGIES and (needs_tasks or images is None):
+        builtins, default_images = load_topologies(paths.TOPOLOGIES)
+        if images is None:
+            images = default_images
+    tasks = task_config.task_catalog(paths.FIXTURES, topologies, builtins=builtins) if needs_tasks else []
+    return images, tasks
+
+
+def run_suites(args, run, selected, descriptions, topologies, images):
+    results = [summary.Result("skipped", description=entry.config.get("description", "-")) for entry in selected]
+    failures = []
+    previous_runner = None
+    stopped = "Run stopped"
+    try:
+        try:
+            images, tasks = load_inputs(args, topologies, images)
+        except (OSError, ValueError, yaml.YAMLError, KeyboardInterrupt) as exc:
+            for result in results:
+                result.fail(exc)
+            raise
+        for entry, result in zip(selected, results):
+            if entry.runner != previous_runner and descriptions[entry.runner]:
+                previous_runner = entry.runner
+                console.status("▶ " + suites.with_description(entry.runner, descriptions[entry.runner]))
+            result.status = "failed"
+            output = None
+            try:
+                reuse = args.action == "test" and "topology" in entry.config
+                output = paths.compose_path(args.run_dir if reuse else run, entry.runner, entry.name)
+                if reuse and not output.is_file():
+                    raise ValueError(f"missing saved environment: {output}")
+                with suite_log.record(output.parent, entry, result):
+                    expression, services = process_suite(args, run, entry, topologies, images, tasks, output)
+                    execute_suite(output, expression, services, args, result)
+            except (ValueError, OSError, yaml.YAMLError, subprocess.CalledProcessError, KeyboardInterrupt) as exc:
+                if not result.reason:
+                    result.fail(exc)
+                if result.stage == "down":
+                    stopped = "Cleanup failed"
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
+                message = f"{entry.runner} / {entry.name}: {exc}"
+                if args.action != "run" or not args.keep_going or isinstance(exc, CleanupError):
+                    raise ValueError(message) from exc
+                if result.duration_seconds is None or result.stage == "prepare":
+                    console.status(f"❌ {message}", console.RED)
+                failures.append(entry.name)
+            finally:
+                if output is not None and result.duration_seconds is not None:
+                    result.save(output.parent)
+    finally:
+        for result in results:
+            if result.status == "skipped":
+                result.reason = stopped
+        summary.print_local(selected, results)
+        # Replace stale results even if setup failed or the run stopped early.
+        if args.action == "run":
+            for entry, result in zip(selected, results):
+                if result.duration_seconds is None:
+                    result.save(paths.compose_path(run, entry.runner, entry.name).parent)
+    if failures:
+        raise ValueError("failed suites: " + ", ".join(failures))
 
 
 def execute(args):
@@ -120,37 +182,19 @@ def execute(args):
         return
 
     run = args.run_dir or datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    needs_tasks = args.action in ("generate", "up", "validate", "run")
-    if args.images and args.action not in ("list", "test"):
-        images = load_mapping(args.images)
-    builtins = {}
-    if args.topologies.resolve() != paths.TOPOLOGIES and (needs_tasks or images is None):
-        builtins, default_images = load_topologies(paths.TOPOLOGIES)
-        if images is None:
-            images = default_images
-    tasks = task_config.task_catalog(paths.FIXTURES, topologies, builtins=builtins) if needs_tasks else []
+    if args.action in ("run", "test"):
+        return run_suites(args, run, selected, catalog.descriptions, topologies, images)
 
-    failures = []
+    images, tasks = load_inputs(args, topologies, images)
     previous_runner = None
     for entry in selected:
-        detail = catalog.descriptions[entry.runner]
-        if detail and entry.runner != previous_runner:
+        if args.action == "list" and entry.runner != previous_runner and catalog.descriptions[entry.runner]:
             previous_runner = entry.runner
-            title = suites.with_description(entry.runner, detail)
-            if args.action == "list":
-                print(title)
-            elif args.action in ("run", "test"):
-                console.status(f"▶ {title}")
+            print(suites.with_description(entry.runner, catalog.descriptions[entry.runner]))
         try:
             process_suite(args, run, entry, topologies, images, tasks)
         except (ValueError, OSError, yaml.YAMLError, subprocess.CalledProcessError) as exc:
-            message = f"{entry.runner} / {entry.name}: {exc}"
-            if args.action != "run" or not args.keep_going or isinstance(exc, CleanupError):
-                raise ValueError(message) from exc
-            console.status(f"❌ {message}", console.RED)
-            failures.append(entry.name)
-    if failures:
-        raise ValueError("failed suites: " + ", ".join(failures))
+            raise ValueError(f"{entry.runner} / {entry.name}: {exc}") from exc
     if args.action == "validate":
         print(f"Validation passed (suites: {len(selected)}, runners: {len(names)})")
     elif args.action == "filter":

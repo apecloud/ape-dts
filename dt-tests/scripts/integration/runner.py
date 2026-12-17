@@ -1,10 +1,8 @@
 """Run nextest with per-suite configuration, logs and service cleanup."""
 
-import json
 import os
 import subprocess
 import sys
-import time
 
 from . import console, docker
 from .paths import ROOT
@@ -40,36 +38,42 @@ def run_nextest(directory, expression, args):
     env[RUN_DIR] = str(directory)
     env.setdefault("RUST_BACKTRACE", "1")
     env.setdefault("RUST_LIB_BACKTRACE", "1")
-    with (directory / "logs/nextest.log").open("w", encoding="utf-8") as log:
+    with (directory / "logs/nextest.log").open("w", encoding="utf-8", buffering=1) as log:
         with subprocess.Popen(command, cwd=ROOT, env=env, text=True, errors="replace",
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
             try:
+                failure = None
                 for line in process.stdout:
-                    console.nextest_line(line, log)
+                    plain = console.nextest_line(line, log).strip()
+                    if failure:
+                        continue
+                    label, _, rest = plain.partition(" ")
+                    if label in ("FAIL", "TIMEOUT", "ABORT") and rest.lstrip().startswith("["):
+                        failure = f"{label} {plain.rsplit(None, 1)[-1]}"
+                    elif plain.startswith("error: missing manifest in toolchain"):
+                        failure = "Rust toolchain manifest missing"
                 if process.wait():
-                    raise subprocess.CalledProcessError(process.returncode, command)
+                    raise subprocess.CalledProcessError(process.returncode, command, output=failure)
             finally:
                 if process.poll() is None:
                     process.terminate()
 
 
-def execute_suite(path, expression, has_services, args):
+def execute_suite(path, expression, has_services, args, result):
     directory = path.parent
-    for name in ("logs", "results"):
-        (directory / name).mkdir(parents=True, exist_ok=True)
-    start = time.monotonic()
     start_services = has_services and args.action == "run"
     failure = None
-    result = {"status": "failed", "stage": "up" if start_services else "test"}
+    result.stage = "up" if start_services else "test"
     try:
         if start_services:
             docker.manage("up", path, args.timeout)
-        result["stage"] = "test"
+        result.stage = "test"
         run_nextest(directory, expression, args)
-        result["status"] = "passed"
+        result.status = "passed"
     except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as exc:
+        result.fail(exc)
         failure = str(exc) or type(exc).__name__
-        console.status(f"❌ Suite failed during {result['stage']} · {directory / 'logs'}", console.RED)
+        console.status(f"❌ Suite failed during {result.stage} · {directory / 'logs'}", console.RED)
         if has_services:
             try:
                 console.status(f"📋 Container logs (last {args.log_tail} lines per service)")
@@ -81,12 +85,12 @@ def execute_suite(path, expression, has_services, args):
         try:
             if start_services and not args.keep_docker:
                 docker.manage("down", path, args.timeout)
-        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-            result.update(status="failed", stage="down")
+        except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as exc:
+            result.stage = "down"
+            result.fail(exc)
+            if isinstance(exc, KeyboardInterrupt):
+                raise
             message = f"failed to stop services: {exc}"
             if failure:
                 message = f"{failure}\n{message}"
             raise CleanupError(message) from exc
-        finally:
-            result["duration_seconds"] = round(time.monotonic() - start, 3)
-            (directory / "results/summary.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

@@ -84,6 +84,8 @@ COMMANDS = {
         "Remove services and volumes even after a failure. --keep-docker preserves one suite for debugging. "
         "--keep-going continues to later suites after a test failure, but cleanup failure stops the run. "
         "--no-fail-fast continues within the current suite. Use --show-test-output for passing test output. "
+        "The final table shows each suite, its description, result, duration and any failure or skip reason. "
+        "Follow logs/suite.log during a run. GitHub Actions groups each suite's output after cleanup. "
         "Use run all only for a full regression run. See logs/compose.log, logs/nextest.log and results/summary.json. "
         "On failure, --log-tail limits the Docker logs collected per service (default 200 lines).",
         (f"run {REDIS} --run-dir demo", "run mock_test_mysql --keep-going", f"run {DEBUG} --keep-docker"),
@@ -103,7 +105,8 @@ COMMANDS = {
     "test": Command(
         SINGLE_SUITE + " [--no-fail-fast] [--show-test-output]", "Test one running suite using its saved task INIs.",
         "Run up first. Services stay running. --no-fail-fast runs the remaining tests after a failure. "
-        "--show-test-output includes successful test output. See logs/nextest.log and results/summary.json.",
+        "--show-test-output includes successful test output. The final table includes the failure reason if any. "
+        "See logs/suite.log, logs/nextest.log and results/summary.json.",
         (f"test {DEBUG} --show-test-output",),
     ),
     "logs": Command(
@@ -126,9 +129,9 @@ COMMANDS = {
         ("ci-matrix", "ci-matrix redis_to_redis_2_8"),
     ),
     "ci-summary": Command(
-        "[RUNNER ...] [--suite NAME] --run-dir ID", "Print a Markdown tree of saved test results.",
-        "Reads results/summary.json for the selected runnable suites. Shows runner and suite descriptions, durations, failures, "
-        "missing results and suites skipped after cleanup failure. Select the same suites as the run.",
+        "[RUNNER ...] [--suite NAME] --run-dir ID", "Print saved test results as a Markdown table per runner.",
+        "Reads results/summary.json for the selected runnable suites. Shows descriptions, durations, failure reasons, "
+        "missing results and skipped suites. Select the same suites as the run.",
         (f"ci-summary {REDIS} --run-dir demo", "ci-summary --run-dir ci"),
     ),
 }

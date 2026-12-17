@@ -37,7 +37,7 @@ jobs:
         id: suites
         working-directory: dt-tests/scripts
         run: |
-          make install check
+          make install check test
           matrix=$(.venv/bin/python integration_test.py ci-matrix)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 

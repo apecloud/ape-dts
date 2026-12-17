@@ -3,6 +3,220 @@
 # Each case is a nextest filter expression. Omit cases for environment-only suites.
 # Include both engine versions in suite names, e.g. redis_7_0_to_redis_7_0.
 # Specify a version for each cluster role, even when all versions match.
+mysql_to_mysql:
+  description: MySQL 8.0 migration and repair, plus manual MySQL 5.7 setup
+  suites:
+    # Environment only.
+    - name: mysql_5_7_to_mysql_5_7_with_meta
+      description: Manual MySQL 5.7 setup with a metadata database
+      topology: mysql_with_meta
+      versions:
+        src: "5.7"
+        dst: "5.7"
+        meta: "5.7"
+      overrides:
+        src:
+          ports:
+            mysql: 4307
+        dst:
+          ports:
+            mysql: 4308
+
+    - name: mysql_8_0_to_mysql_8_0
+      description: MySQL 8.0 schema, snapshot, CDC, prechecks and repair
+      topology: mysql_to_mysql
+      versions:
+        src: "8.0"
+        dst: "8.0"
+      cases:
+        - 'test(/^mysql_to_mysql::cdc_tests::/) & !test(/::(cycle_|cdc_ddl_meta_center_test$)/)'
+        - 'test(/^mysql_to_mysql::precheck_tests::/)'
+        - 'test(/^mysql_to_mysql::review_tests::/)'
+        - 'test(/^mysql_to_mysql::revise_tests::/)'
+        - 'test(/^mysql_to_mysql::snapshot_tests::/)'
+        - 'test(/^mysql_to_mysql::struct_tests::/) & !test(/::struct_(8_0_|batch_)/)'
+
+    - name: mysql_8_0_to_mysql_8_0_with_meta
+      description: MySQL 8.0 DDL replication with historical schema metadata
+      # The only matching Rust test is marked #[ignore] pending historical schema replay.
+      enabled: false
+      topology: mysql_with_meta
+      versions:
+        src: "8.0"
+        dst: "8.0"
+        meta: "8.0"
+      cases:
+        - 'test(=mysql_to_mysql::cdc_tests::test::cdc_ddl_meta_center_test)'
+
+pg_to_pg:
+  description: PostgreSQL 13 migration, prechecks and data repair
+  suites:
+    - name: pg_13_to_pg_13
+      description: PostgreSQL 13 schema, snapshot, CDC, table metadata and repair
+      topology: pg_to_pg
+      versions:
+        src: "13"
+        dst: "13"
+      cases:
+        - >-
+          test(/^pg_to_pg::cdc_tests::/) & !test(/::cycle_/)
+          & !test(/^pg_to_pg::cdc_tests::test::cdc_(basic|big_packet|custom_type|nopk|postgis(_array)?)_test$/)
+        - 'test(/^pg_to_pg::precheck_tests::/)'
+        - 'test(/^pg_to_pg::review_tests::/)'
+        - 'test(/^pg_to_pg::revise_tests::/)'
+        - 'test(/^pg_to_pg::snapshot_tests::/)'
+        - 'test(/^pg_to_pg::struct_tests::/)'
+        - 'test(/^pg_to_pg::tb_meta_tests::/)'
+
+mssql_to_mssql:
+  description: SQL Server 2022 migration and TLS
+  suites:
+    - name: mssql_2022_to_mssql_2022
+      description: SQL Server 2022 schema, snapshot and data checks
+      topology: mssql_to_mssql
+      versions:
+        src: "2022"
+        dst: "2022"
+      cases:
+        - 'test(/^mssql_to_mssql::/)'
+
+    - name: mssql_2022_to_mssql_2022_tls
+      description: SQL Server 2022 snapshots across TLS modes
+      topology: mssql_to_mssql
+      versions:
+        src: "2022"
+        dst: "2022"
+      overrides:
+        src:
+          tls: true
+          ports:
+            mssql: 11433
+        dst:
+          tls: true
+          ports:
+            mssql: 11434
+      cases:
+        - 'test(/^tls::mssql::/)'
+
+redis_to_redis:
+  description: Redis 7.0 and 8.0 standalone, cluster and multi-node replication
+  suites:
+    - name: redis_7_0_to_redis_7_0
+      description: Redis 7.0 standalone snapshot, CDC and snapshot-to-CDC handoff
+      topology: redis_to_redis
+      versions:
+        src: "7.0"
+        dst: "7.0"
+      cases:
+        - 'test(/^redis_to_redis::cdc_7_0_tests::/) & !test(/_cycle_|_cluster_test$/)'
+        - 'test(/^redis_to_redis::snapshot_7_0_tests::/) & !test(/_cluster_test$/)'
+        - 'test(/^redis_to_redis::snapshot_and_cdc_7_0_tests::/)'
+
+    - name: redis_7_0_to_redis_7_0_two_way
+      description: Redis 7.0 bidirectional CDC loop prevention
+      topology: redis_two_way
+      versions:
+        node1: "7.0"
+        node2: "7.0"
+      cases:
+        - 'test(=redis_to_redis::cdc_7_0_tests::test::cdc_cycle_basic_test)'
+
+    - name: redis_7_0_to_redis_7_0_star
+      description: Redis 7.0 CDC loop prevention in a star topology
+      topology: redis_star
+      versions:
+        node1: "7.0"
+        node2: "7.0"
+        node3: "7.0"
+      cases:
+        - 'test(=redis_to_redis::cdc_7_0_tests::test::cdc_cycle_star_test)'
+
+    - name: redis_7_0_to_redis_7_0_mesh
+      description: Redis 7.0 CDC loop prevention in a mesh topology
+      topology: redis_mesh
+      versions:
+        node1: "7.0"
+        node2: "7.0"
+        node3: "7.0"
+      cases:
+        - 'test(=redis_to_redis::cdc_7_0_tests::test::cdc_cycle_net_test)'
+
+    - name: redis_7_0_cluster_to_redis_7_0_cluster
+      description: CDC between Redis 7.0 clusters
+      topology: redis_cluster_to_cluster
+      versions:
+        src: "7.0"
+        dst: "7.0"
+      # CDC and snapshot from_cluster_test use different destinations.
+      cases:
+        - 'test(=redis_to_redis::cdc_7_0_tests::test::cdc_from_cluster_test)'
+
+    - name: redis_7_0_to_redis_7_0_cluster
+      description: Redis 7.0 snapshot and CDC from standalone to cluster
+      topology: redis_standalone_to_cluster
+      versions:
+        src: "7.0"
+        dst: "7.0"
+      cases:
+        - 'test(=redis_to_redis::cdc_7_0_tests::test::cdc_to_cluster_test)'
+        - 'test(=redis_to_redis::snapshot_7_0_tests::test::snapshot_to_cluster_test)'
+
+    - name: redis_7_0_cluster_to_redis_7_0
+      description: Redis 7.0 snapshot from cluster to standalone
+      topology: redis_cluster_to_standalone
+      versions:
+        src: "7.0"
+        dst: "7.0"
+      cases:
+        - 'test(=redis_to_redis::snapshot_7_0_tests::test::snapshot_from_cluster_test)'
+
+    - name: redis_8_0_to_redis_8_0
+      description: Snapshot and CDC on Redis 8.0
+      topology: redis_to_redis
+      versions:
+        src: "8.0"
+        dst: "8.0"
+      overrides:
+        src:
+          ports:
+            client: 6385
+        dst:
+          ports:
+            client: 6395
+      cases:
+        - 'test(/^redis_to_redis::cdc_8_0_tests::/)'
+        - 'test(/^redis_to_redis::snapshot_8_0_tests::/)'
+
+mongo_to_mongo:
+  description: MongoDB 6.0 replica sets and 7.0 sharded clusters
+  suites:
+    - name: mongo_6_0_to_mongo_6_0
+      description: MongoDB 6.0 replica set migration, data checks and repair
+      topology: mongo_to_mongo
+      versions:
+        src: "6.0"
+        dst: "6.0"
+      cases:
+        - 'test(/^mongo_to_mongo::(cdc|check|review|revise|snapshot|struct)_tests::/) & !test(/_shard/)'
+
+    - name: mongo_7_0_sharding_to_mongo_7_0_sharding
+      description: MongoDB 7.0 schema, snapshot, CDC and checks between sharded clusters
+      topology: mongo_sharding
+      versions:
+        src: "7.0"
+        dst: "7.0"
+      cases:
+        - 'test(/^mongo_to_mongo::(cdc|check|snapshot|struct)_tests::.*_shard/) & !test(/_to_standalone_/)'
+
+    - name: mongo_7_0_sharding_to_mongo_6_0
+      description: Schema and snapshot from sharded MongoDB 7.0 to standalone MongoDB 6.0
+      topology: mongo_sharding_to_standalone
+      versions:
+        src: "7.0"
+        dst: "6.0"
+      cases:
+        - 'test(/^mongo_to_mongo::(snapshot|struct)_tests::.*_sharding_to_standalone_test$/)'
+
 mock_test_mysql:
   description: MySQL 5.7 and 8.0 migration with mock data
   suites:
@@ -77,36 +291,6 @@ mock_test_pg:
       cases:
         - 'test(/^mock_test::pg_to_pg::from_17_3_4_to_17_3_4::/)'
 
-mssql_to_mssql:
-  description: SQL Server 2022 migration and TLS
-  suites:
-    - name: mssql_2022_to_mssql_2022
-      description: SQL Server 2022 schema, snapshot and data checks
-      topology: mssql_to_mssql
-      versions:
-        src: "2022"
-        dst: "2022"
-      cases:
-        - 'test(/^mssql_to_mssql::/)'
-
-    - name: mssql_2022_to_mssql_2022_tls
-      description: SQL Server 2022 snapshots across TLS modes
-      topology: mssql_to_mssql
-      versions:
-        src: "2022"
-        dst: "2022"
-      overrides:
-        src:
-          tls: true
-          ports:
-            mssql: 11433
-        dst:
-          tls: true
-          ports:
-            mssql: 11434
-      cases:
-        - 'test(/^tls::mssql::/)'
-
 mysql_to_kafka_clickhouse_redis_tidb:
   description: MySQL 8.0 replication via Kafka 3.9 or to ClickHouse 24.10, Redis 7.0 and TiDB 7.1
   suites:
@@ -146,51 +330,6 @@ mysql_to_kafka_clickhouse_redis_tidb:
         dst: "7.1"
       cases:
         - 'test(/^mysql_to_tidb::/)'
-
-mysql_to_mysql:
-  description: MySQL 8.0 migration and repair, plus manual MySQL 5.7 setup
-  suites:
-    # Environment only.
-    - name: mysql_5_7_to_mysql_5_7_with_meta
-      description: Manual MySQL 5.7 setup with a metadata database
-      topology: mysql_with_meta
-      versions:
-        src: "5.7"
-        dst: "5.7"
-        meta: "5.7"
-      overrides:
-        src:
-          ports:
-            mysql: 4307
-        dst:
-          ports:
-            mysql: 4308
-
-    - name: mysql_8_0_to_mysql_8_0
-      description: MySQL 8.0 schema, snapshot, CDC, prechecks and repair
-      topology: mysql_to_mysql
-      versions:
-        src: "8.0"
-        dst: "8.0"
-      cases:
-        - 'test(/^mysql_to_mysql::cdc_tests::/) & !test(/::(cycle_|cdc_ddl_meta_center_test$)/)'
-        - 'test(/^mysql_to_mysql::precheck_tests::/)'
-        - 'test(/^mysql_to_mysql::review_tests::/)'
-        - 'test(/^mysql_to_mysql::revise_tests::/)'
-        - 'test(/^mysql_to_mysql::snapshot_tests::/)'
-        - 'test(/^mysql_to_mysql::struct_tests::/) & !test(/::struct_(8_0_|batch_)/)'
-
-    - name: mysql_8_0_to_mysql_8_0_with_meta
-      description: MySQL 8.0 DDL replication with historical schema metadata
-      # The only matching Rust test is marked #[ignore] pending historical schema replay.
-      enabled: false
-      topology: mysql_with_meta
-      versions:
-        src: "8.0"
-        dst: "8.0"
-        meta: "8.0"
-      cases:
-        - 'test(=mysql_to_mysql::cdc_tests::test::cdc_ddl_meta_center_test)'
 
 mysql_to_mysql_variants:
   description: MySQL 8.0 replication topologies, schema options, Lua and TLS
@@ -352,26 +491,6 @@ pg_to_kafka_clickhouse:
       cases:
         - 'test(/^pg_to_kafka_to_pg::/)'
 
-pg_to_pg:
-  description: PostgreSQL 13 migration, prechecks and data repair
-  suites:
-    - name: pg_13_to_pg_13
-      description: PostgreSQL 13 schema, snapshot, CDC, table metadata and repair
-      topology: pg_to_pg
-      versions:
-        src: "13"
-        dst: "13"
-      cases:
-        - >-
-          test(/^pg_to_pg::cdc_tests::/) & !test(/::cycle_/)
-          & !test(/^pg_to_pg::cdc_tests::test::cdc_(basic|big_packet|custom_type|nopk|postgis(_array)?)_test$/)
-        - 'test(/^pg_to_pg::precheck_tests::/)'
-        - 'test(/^pg_to_pg::review_tests::/)'
-        - 'test(/^pg_to_pg::revise_tests::/)'
-        - 'test(/^pg_to_pg::snapshot_tests::/)'
-        - 'test(/^pg_to_pg::struct_tests::/)'
-        - 'test(/^pg_to_pg::tb_meta_tests::/)'
-
 # Keep this filter complementary to the CDC exclusion in pg_to_pg.
 pg_to_pg_cdc_data:
   description: PostgreSQL 13 CDC data types and row handling
@@ -455,36 +574,6 @@ pg_to_pg_check:
         dst: "13"
       cases:
         - 'test(/^pg_to_pg::check_tests::/)'
-
-mongo_to_mongo:
-  description: MongoDB 6.0 replica sets and 7.0 sharded clusters
-  suites:
-    - name: mongo_6_0_to_mongo_6_0
-      description: MongoDB 6.0 replica set migration, data checks and repair
-      topology: mongo_to_mongo
-      versions:
-        src: "6.0"
-        dst: "6.0"
-      cases:
-        - 'test(/^mongo_to_mongo::(cdc|check|review|revise|snapshot|struct)_tests::/) & !test(/_shard/)'
-
-    - name: mongo_7_0_sharding_to_mongo_7_0_sharding
-      description: MongoDB 7.0 schema, snapshot, CDC and checks between sharded clusters
-      topology: mongo_sharding
-      versions:
-        src: "7.0"
-        dst: "7.0"
-      cases:
-        - 'test(/^mongo_to_mongo::(cdc|check|snapshot|struct)_tests::.*_shard/) & !test(/_to_standalone_/)'
-
-    - name: mongo_7_0_sharding_to_mongo_6_0
-      description: Schema and snapshot from sharded MongoDB 7.0 to standalone MongoDB 6.0
-      topology: mongo_sharding_to_standalone
-      versions:
-        src: "7.0"
-        dst: "6.0"
-      cases:
-        - 'test(/^mongo_to_mongo::(snapshot|struct)_tests::.*_sharding_to_standalone_test$/)'
 
 mongo_to_mongo_tls_precheck:
   description: MongoDB 6.0 and 7.0 TLS and migration prechecks
@@ -726,95 +815,6 @@ redis_to_redis_versions:
       cases:
         - 'test(/^redis_to_redis::cdc_rejson_tests::/)'
         - 'test(/^redis_to_redis::snapshot_rejson_tests::/)'
-
-redis_to_redis:
-  description: Redis 7.0 and 8.0 standalone, cluster and multi-node replication
-  suites:
-    - name: redis_7_0_to_redis_7_0
-      description: Redis 7.0 standalone snapshot, CDC and snapshot-to-CDC handoff
-      topology: redis_to_redis
-      versions:
-        src: "7.0"
-        dst: "7.0"
-      cases:
-        - 'test(/^redis_to_redis::cdc_7_0_tests::/) & !test(/_cycle_|_cluster_test$/)'
-        - 'test(/^redis_to_redis::snapshot_7_0_tests::/) & !test(/_cluster_test$/)'
-        - 'test(/^redis_to_redis::snapshot_and_cdc_7_0_tests::/)'
-
-    - name: redis_7_0_to_redis_7_0_two_way
-      description: Redis 7.0 bidirectional CDC loop prevention
-      topology: redis_two_way
-      versions:
-        node1: "7.0"
-        node2: "7.0"
-      cases:
-        - 'test(=redis_to_redis::cdc_7_0_tests::test::cdc_cycle_basic_test)'
-
-    - name: redis_7_0_to_redis_7_0_star
-      description: Redis 7.0 CDC loop prevention in a star topology
-      topology: redis_star
-      versions:
-        node1: "7.0"
-        node2: "7.0"
-        node3: "7.0"
-      cases:
-        - 'test(=redis_to_redis::cdc_7_0_tests::test::cdc_cycle_star_test)'
-
-    - name: redis_7_0_to_redis_7_0_mesh
-      description: Redis 7.0 CDC loop prevention in a mesh topology
-      topology: redis_mesh
-      versions:
-        node1: "7.0"
-        node2: "7.0"
-        node3: "7.0"
-      cases:
-        - 'test(=redis_to_redis::cdc_7_0_tests::test::cdc_cycle_net_test)'
-
-    - name: redis_7_0_cluster_to_redis_7_0_cluster
-      description: CDC between Redis 7.0 clusters
-      topology: redis_cluster_to_cluster
-      versions:
-        src: "7.0"
-        dst: "7.0"
-      # CDC and snapshot from_cluster_test use different destinations.
-      cases:
-        - 'test(=redis_to_redis::cdc_7_0_tests::test::cdc_from_cluster_test)'
-
-    - name: redis_7_0_to_redis_7_0_cluster
-      description: Redis 7.0 snapshot and CDC from standalone to cluster
-      topology: redis_standalone_to_cluster
-      versions:
-        src: "7.0"
-        dst: "7.0"
-      cases:
-        - 'test(=redis_to_redis::cdc_7_0_tests::test::cdc_to_cluster_test)'
-        - 'test(=redis_to_redis::snapshot_7_0_tests::test::snapshot_to_cluster_test)'
-
-    - name: redis_7_0_cluster_to_redis_7_0
-      description: Redis 7.0 snapshot from cluster to standalone
-      topology: redis_cluster_to_standalone
-      versions:
-        src: "7.0"
-        dst: "7.0"
-      cases:
-        - 'test(=redis_to_redis::snapshot_7_0_tests::test::snapshot_from_cluster_test)'
-
-    - name: redis_8_0_to_redis_8_0
-      description: Snapshot and CDC on Redis 8.0
-      topology: redis_to_redis
-      versions:
-        src: "8.0"
-        dst: "8.0"
-      overrides:
-        src:
-          ports:
-            client: 6385
-        dst:
-          ports:
-            client: 6395
-      cases:
-        - 'test(/^redis_to_redis::cdc_8_0_tests::/)'
-        - 'test(/^redis_to_redis::snapshot_8_0_tests::/)'
 
 redis_to_redis_check_tls:
   description: Redis 6.2, 7.0 and 8.0 data checks, TLS and prechecks

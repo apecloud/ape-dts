@@ -55,7 +55,7 @@ with `--runner NAME`. Use `--suite` to narrow a single runner. See `help COMMAND
 | `logs RUNNER` | Print and save container logs. `--log-tail` defaults to 200 lines per service. |
 | `down RUNNER` | Run `docker compose down -v` on a saved project. Remove containers, the network and volumes while keeping the run directory. |
 | `ci-matrix` | Print the GitHub Actions runner matrix as JSON. |
-| `ci-summary --run-dir ID` | Print a Markdown tree of saved results. Select the same runner and suite as the run to avoid missing entries. |
+| `ci-summary --run-dir ID` | Print a Markdown results table for each runner. Select the same runner and suite as the run to avoid missing entries. |
 
 ### Preview and generate files
 
@@ -103,8 +103,10 @@ APE_DTS_INTEGRATION_TEST_RUN_DIR="$(cd .. && pwd)/runs/debug/redis_to_redis/redi
 - `run --keep-going` continues after a failure and returns a failing exit status. Cleanup failure always stops the run to avoid port conflicts.
 - Both `run` and `test` support `--no-fail-fast` to finish the current suite and `--show-test-output` to include output from passing tests.
 
-The console shows each test result and a short status for startup and cleanup. On failure, check
-the failed step and the logs below. Set `NO_COLOR=1` to disable colors in terminals and GitHub Actions.
+`run` and `test` print a final table even on failure. Each row shows the suite, result, duration,
+description and reason for failure or skipping. Failures identify setup, container startup, tests
+or cleanup. If cleanup also fails, the table shows both errors. See the logs below for details.
+Set `NO_COLOR=1` to disable colors in terminals and GitHub Actions.
 
 `run`, `up` and `down` retry failed startup or cleanup up to three times after the first attempt,
 waiting 1, 2 and 3 seconds. The readiness timeout (`--timeout`, default 120 seconds) applies to each
@@ -125,6 +127,7 @@ dt-tests/runs/demo/redis_to_redis/redis_7_0_to_redis_7_0/
 ├── tasks/redis_to_redis/cdc/7_0/basic_test/task_config.ini
 ├── tmp/<pid>/redis_to_redis/cdc/7_0/basic_test/task_config.ini
 ├── logs/
+│   ├── suite.log
 │   ├── compose.log
 │   ├── nextest.log
 │   └── docker.log
@@ -136,10 +139,11 @@ dt-tests/runs/demo/redis_to_redis/redis_7_0_to_redis_7_0/
 | `docker-compose.yml` | Written by `generate`, `up` or `run`. Keep it in place so relative mounts point to [docker/](docker/). |
 | `tasks/` | Mirrors paths under [tests/](tests/). Includes `task_config.ini` and `struct_task_config.ini` for all matching links. `cases` controls which tests execute. |
 | `tmp/<pid>/` | Rust modifies a private copy of the INI for runtime settings. SQL and Lua files still come from the repository. |
+| `logs/suite.log` | Live plain text output for one suite, including service status, test results and diagnostics. Replaced on each run. |
 | `logs/compose.log` | Compose startup and cleanup output, including each retry. Appended on reuse. |
 | `logs/nextest.log` | Plain text test output from `run` or `test`. |
 | `logs/docker.log` | Written by `logs` or collected on startup or test failure when available. |
-| `results/summary.json` | Suite status, stage and duration used by `ci-summary`. |
+| `results/summary.json` | Suite description, status, stage, duration and reason used by `ci-summary`. |
 
 Regenerating in place updates Compose and task files and removes stale INIs. Testing again
 overwrites the corresponding test log and result. Project and network names vary by directory,
@@ -220,6 +224,11 @@ The [workflow](../.github/workflows/integration-tests.yml) discovers runners dyn
 Jobs can run in parallel. Each job cleans up one suite before starting the next.
 Set Docker options on the runner, for example `ci.classic_docker_image_store: true`
 for Redis 2.8. The Summary groups results and log downloads by runner and suite.
+In **Run integration test suites**, each running suite reports elapsed time every 30 seconds.
+After cleanup, expand the suite's log group to see individual test results. The title includes
+the description, duration, status and any failure reason. The final table stays visible below the groups.
+Local runs stream output directly to the terminal.
+
 Use both `pg_to_pg` and `pg_to_pg_cdc_data` for the full PostgreSQL 13 main test set.
 
 ## Legacy

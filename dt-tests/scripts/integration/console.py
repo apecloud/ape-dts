@@ -3,6 +3,8 @@
 import os
 import re
 import sys
+from contextlib import contextmanager
+from uuid import uuid4
 
 CYAN, GREEN, YELLOW, RED = 36, 32, 33, 31
 ICONS = {"PASS": "✅", "FAIL": "❌", "TIMEOUT": "⏱️", "SLOW": "🐢", "Summary": "📊"}
@@ -23,6 +25,31 @@ def status(message, color=CYAN):
     print(message, file=stream, flush=True)
 
 
+@contextmanager
+def github_group(label):
+    # Treat replayed output as text even when a test prints workflow commands.
+    token = uuid4().hex
+    title = " ".join(ANSI.sub("", label).splitlines()).replace("%", "%25")
+    print(f"::group::{title}", flush=True)
+    try:
+        print(f"::stop-commands::{token}", flush=True)
+        yield
+    finally:
+        print(f"\n::{token}::")
+        print("::endgroup::", flush=True)
+
+
+def replay(lines):
+    colors = {"✅": GREEN, "❌": RED, "⚠️": YELLOW, "🐳": GREEN, "🧹": GREEN, "🧪": CYAN, "📊": CYAN}
+    colored = use_color(sys.stdout)
+    for line in lines:
+        color = colors.get(line.partition(" ")[0]) if colored else None
+        if color:
+            print(f"\033[1;{color}m{line.rstrip()}\033[0m")
+        else:
+            print(line, end="")
+
+
 def nextest_line(line, log):
     plain = ANSI.sub("", line)
     log.write(plain)
@@ -34,3 +61,4 @@ def nextest_line(line, log):
             line = re.sub(" +", "", line, count=1)
         line = f"{ICONS[label]} {line}"
     print(line, end="", flush=True)
+    return plain

@@ -53,7 +53,7 @@ python integration_test.py ci-summary redis_to_redis --suite redis_7_0_to_redis_
 | `logs RUNNER` | 打印并保存容器日志。`--log-tail` 默认每个服务 200 行。 |
 | `down RUNNER` | 对已保存的项目执行 `docker compose down -v`，删除容器、网络和数据卷，保留运行目录。 |
 | `ci-matrix` | 输出 GitHub Actions 使用的 runner 矩阵 JSON。 |
-| `ci-summary --run-dir ID` | 从已保存的结果生成 Markdown 树。可指定 runner 和套件，未找到的结果会标记为缺失。 |
+| `ci-summary --run-dir ID` | 按 runner 分组，将已保存的结果输出为 Markdown 表格。可指定 runner 和套件，未找到的结果会标记为缺失。 |
 
 ### 预览和生成配置
 
@@ -98,7 +98,8 @@ APE_DTS_INTEGRATION_TEST_RUN_DIR="$(cd .. && pwd)/runs/debug/redis_to_redis/redi
 - `run --keep-going` 在失败后继续下一个套件，最终仍返回失败。清理失败时立即停止，避免端口冲突。
 - `run` 和 `test` 均支持 `--no-fail-fast` 继续当前套件的剩余用例，`--show-test-output` 显示成功用例的输出。
 
-终端逐条显示用例结果，容器启动和清理各显示一行状态。失败时会显示出错阶段和诊断信息，日志位置见下表。
+`run` 和 `test` 在执行结束时打印汇总表，即使失败也会显示。每行包含套件名、结果、耗时、描述及失败或跳过的原因。
+失败原因区分配置准备、容器启动、测试和容器清理。如果清理也失败，表中会同时保留两次错误。详细日志位置见下表。
 终端和 GitHub Actions 默认使用彩色输出，设置 `NO_COLOR=1` 可关闭颜色。
 
 `run`、`up` 和 `down` 的容器启动或清理首次失败后，分别等待 1、2、3 秒再重试，最多重试 3 次。
@@ -118,6 +119,7 @@ dt-tests/runs/demo/redis_to_redis/redis_7_0_to_redis_7_0/
 ├── tasks/redis_to_redis/cdc/7_0/basic_test/task_config.ini
 ├── tmp/<pid>/redis_to_redis/cdc/7_0/basic_test/task_config.ini
 ├── logs/
+│   ├── suite.log
 │   ├── compose.log
 │   ├── nextest.log
 │   └── docker.log
@@ -129,10 +131,11 @@ dt-tests/runs/demo/redis_to_redis/redis_7_0_to_redis_7_0/
 | `docker-compose.yml` | `generate`、`up` 或 `run` 生成，挂载路径指向 [docker/](docker/)。请保留原位置。 |
 | `tasks/` | 保留相对于 [tests/](tests/) 的路径。生成所有匹配链路的 `task_config.ini` 和 `struct_task_config.ini`，实际执行范围由 `cases` 决定。 |
 | `tmp/<pid>/` | Rust 使用任务 INI 的进程私有副本修改运行参数。SQL 和 Lua 等文件仍从仓库读取。 |
+| `logs/suite.log` | 实时记录单个套件的容器状态、用例结果和诊断信息，纯文本格式，每次运行覆盖。 |
 | `logs/compose.log` | 容器启动、清理及每次重试的详细输出，复用目录时追加写入。 |
 | `logs/nextest.log` | `run` 或 `test` 的纯文本测试输出。 |
 | `logs/docker.log` | `logs` 手动采集，或测试、启动失败时由测试流程尝试采集。 |
-| `results/summary.json` | 套件状态、阶段和耗时，供 `ci-summary` 汇总。 |
+| `results/summary.json` | 套件描述、状态、阶段、耗时和原因，供 `ci-summary` 汇总。 |
 
 重新生成同一目录会更新 Compose 和任务配置，移除失效的任务 INI。再次测试会覆盖同名测试日志和结果。
 不同目录的项目名和网络名不同，容器名和宿主机端口仍可能相同。切换环境前先清理。
@@ -207,6 +210,10 @@ dst=dst
 [集成测试工作流](../.github/workflows/integration-tests.yml) 动态发现 runner。不同 job 可并行，
 组内串行执行并在每个套件结束后清理。特殊 Docker 设置写在 runner 级别，例如 Redis 2.8 的
 `ci.classic_docker_image_store: true`。Summary 按 runner 和 suite 展示结果及日志下载链接。
+在 **Run integration test suites** 步骤中，每个套件执行期间每 30 秒报告一次耗时。
+清理结束后，展开对应的日志分组即可查看各用例结果。分组标题包含描述、耗时、状态和失败原因。
+汇总表在分组外直接展示。本地运行时，终端仍实时显示日志。
+
 完整的 PostgreSQL 13 主测试分布在 `pg_to_pg` 和 `pg_to_pg_cdc_data` 两组。
 
 ## Legacy

@@ -54,12 +54,17 @@ class RunnerTests(unittest.TestCase):
         self.manage.assert_not_called()
 
     @patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "NO_COLOR": "", "CARGO_TERM_COLOR": "auto"})
-    def test_ci_keeps_suite_visible_and_json_clean(self):
+    def test_ci_groups_suite_and_keeps_summary_and_json_outside(self):
         output = run_cli("run", *self.args)
         self.assertIn(f"🧪 runs/example/{self.runner}/{self.suite}", output)
         self.assertIn("\x1b[", output)
         self.assertNotIn("Wrote ", output)
-        self.assertNotIn("::group::", output)
+        self.assertRegex(output, r"::group::✅ Redis 7\.0 standalone .* \(\d+\.\ds\)")
+        self.assertLess(output.index("::endgroup::"), output.index("Suite summary"))
+        log = (self.directory / "logs/suite.log").read_text()
+        self.assertIn(self.suite, log)
+        self.assertNotIn("::group::", log)
+        self.assertNotIn("\x1b", log)
         self.assertIn("include", json.loads(run_cli("ci-matrix", self.runner)))
 
     def test_descriptions_in_text_output_only(self):
@@ -139,6 +144,7 @@ class RunnerTests(unittest.TestCase):
                 run_cli("run", *selection)
         self.nextest.assert_called_once()
 
+    @patch.dict(os.environ, {"GITHUB_ACTIONS": "true"})
     def test_sequential_cleanup_and_keep_going(self):
         config = self.root / "suites.yaml"
         item = next(i for i in load_runners(paths.SCRIPTS / "test_suites.yaml").suites[self.runner]
@@ -149,12 +155,21 @@ class RunnerTests(unittest.TestCase):
 
         def fake_test(directory, *_):
             order.append((directory.name, "test"))
+            print(f"running case in {directory.name}")
             if directory.name == self.suite:
                 raise subprocess.CalledProcessError(1, "nextest")
 
         self.nextest.side_effect = fake_test
-        with patch("sys.stderr", new_callable=io.StringIO), self.assertRaisesRegex(ValueError, "failed suites"):
-            run_cli("run", "example", "--config", str(config), "--run-dir", "local", "--keep-going")
+        with patch("sys.stdout", new_callable=io.StringIO) as out, self.assertRaisesRegex(ValueError, "failed suites"):
+            cli.main(["run", "example", "--config", str(config), "--run-dir", "local", "--keep-going"])
+        first, second, table = out.getvalue().split("::endgroup::")
+        self.assertIn("::group::❌", first)
+        self.assertIn("Tests: nextest exited with code 1", first)
+        self.assertIn(f"running case in {self.suite}", first)
+        self.assertNotIn("running case in second", first)
+        self.assertIn("::group::✅", second)
+        self.assertIn("running case in second", second)
+        self.assertIn("Suite summary · 1/2 passed", table)
         self.assertEqual(order, [(self.suite, action) for action in ("up", "test", "logs", "down")]
                          + [("second", action) for action in ("up", "test", "down")])
         for name, expected in [(self.suite, "failed"), ("second", "passed")]:
@@ -167,8 +182,13 @@ class RunnerTests(unittest.TestCase):
             run_cli("run", self.runner, "--run-dir", "cleanup", "--keep-going")
         self.assertEqual([call.args[0] for call in self.manage.call_args_list], ["up", "down"])
         self.nextest.assert_called_once()
-        result, = paths.RUNS.glob("cleanup/*/*/results/summary.json")
-        self.assertEqual(json.loads(result.read_text())["stage"], "down")
+        directory = paths.RUNS / "cleanup" / self.runner
+        result = json.loads((directory / self.suite / "results/summary.json").read_text())
+        self.assertEqual(result["stage"], "down")
+        self.assertIn("Container cleanup", result["reason"])
+        skipped = json.loads((directory / (self.suite + "_two_way") / "results/summary.json").read_text())
+        self.assertEqual(skipped["status"], "skipped")
+        self.assertEqual(skipped["reason"], "Cleanup failed")
 
     def test_cleanup_error_preserves_startup_failure(self):
         self.manage.side_effect = [ValueError("db exited"), None, ValueError("network busy")]
@@ -177,6 +197,60 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("db exited", str(error.exception))
         self.assertIn("failed to stop services: network busy", str(error.exception))
         self.nextest.assert_not_called()
+
+    def test_failure_summary_and_skipped_suites_replace_previous_results(self):
+        config = self.root / "summary.yaml"
+        suite = load_runners(paths.SCRIPTS / "test_suites.yaml").suites[self.runner][0]
+        config.write_text(yaml.safe_dump({"example": {"suites": [
+            dict(suite, name="first", description="Redis 7.0 | CDC"),
+            dict(suite, name="second"),
+        ]}}))
+        args = ["example", "--config", str(config), "--run-dir", "demo"]
+        self.assertIn("2/2 passed", run_cli("run", *args))
+        self.manage.side_effect = [ValueError("timed out waiting for redis-src"), None, None]
+        with patch("sys.stdout", new_callable=io.StringIO) as out, patch("sys.stderr", new_callable=io.StringIO):
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                cli.main(["run", *args])
+        table = out.getvalue().split("Suite summary")[-1]
+        self.assertIn("0/2 passed", table)
+        self.assertIn("Redis 7.0 | CDC", table)
+        self.assertIn("Container startup: timed out waiting for redis-src", table)
+        self.assertIn("Skipped", table)
+        report = run_cli("ci-summary", *args)
+        self.assertIn("Redis 7.0 &#124; CDC", report)
+        self.assertIn("Container startup: timed out waiting for redis-src", report)
+        self.assertIn("second | ⏭ Skipped", report)
+
+    def test_summary_when_tests_and_cleanup_both_fail(self):
+        self.nextest.side_effect = subprocess.CalledProcessError(100, "nextest", output="FAIL cdc_basic_test")
+        self.manage.side_effect = [None, None, ValueError("network busy")]
+        with patch("sys.stdout", new_callable=io.StringIO) as out, patch("sys.stderr", new_callable=io.StringIO):
+            with self.assertRaisesRegex(ValueError, "failed to stop services"):
+                cli.main(["run", *self.args])
+        result = json.loads((self.directory / "results/summary.json").read_text())
+        self.assertIn("Redis 7.0", result["description"])
+        self.assertIn("Tests: FAIL cdc_basic_test", result["reason"])
+        self.assertIn("Container cleanup: network busy", result["reason"])
+        self.assertIn(result["reason"], out.getvalue())
+        self.assertIn(result["reason"], run_cli("ci-summary", *self.args))
+
+    def test_shared_setup_failure_is_reported_without_config_values(self):
+        with patch("integration.task_config.task_catalog", side_effect=ValueError("private input")):
+            with patch("sys.stdout", new_callable=io.StringIO) as out, self.assertRaisesRegex(ValueError, "private"):
+                cli.main(["run", *self.args])
+        self.assertIn("Suite setup: Could not prepare configuration", out.getvalue())
+        result = (self.directory / "results/summary.json").read_text()
+        self.assertNotIn("private input", result)
+        self.assertEqual(json.loads(result)["status"], "failed")
+        self.manage.assert_not_called()
+        self.nextest.assert_not_called()
+
+    def test_summary_when_environment_is_missing(self):
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            with self.assertRaisesRegex(ValueError, "missing saved environment"):
+                cli.main(["test", *self.args])
+        self.assertIn("Suite setup: Saved environment not found", out.getvalue())
+        self.assertFalse(self.directory.exists())
 
     def test_legacy_selection(self):
         self.assertEqual(run_cli("list-batches", "--json"), run_cli("list-runners", "--json"))
@@ -193,8 +267,10 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in self.manage.call_args_list], ["up", "logs", "down"])
         self.manage.reset_mock(side_effect=True)
         self.nextest.side_effect = KeyboardInterrupt
-        with patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(KeyboardInterrupt):
-            run_cli("run", *self.args)
+        with patch("sys.stdout", new_callable=io.StringIO) as out, patch("sys.stderr", new_callable=io.StringIO):
+            with self.assertRaises(KeyboardInterrupt):
+                cli.main(["run", *self.args])
+        self.assertIn("Tests: Interrupted", out.getvalue())
         self.assertEqual([call.args[0] for call in self.manage.call_args_list], ["up", "logs", "down"])
 
 
@@ -219,8 +295,9 @@ class NextestTests(unittest.TestCase):
             process.stdout = ["\x1b[32;1m        PASS\x1b[0m [1s] first\n",
                               "        FAIL [2s] second\n", "  assertion failed\n"]
             process.wait.return_value = process.returncode = 1
-            with patch("sys.stdout", new_callable=io.StringIO) as out, self.assertRaises(subprocess.CalledProcessError):
+            with patch("sys.stdout", new_callable=io.StringIO) as out, self.assertRaises(subprocess.CalledProcessError) as error:
                 runner.run_nextest(path, "test(one)", cli.parse_args(["run", "example"]))
+            self.assertEqual(error.exception.output, "FAIL second")
             popen.assert_called_once()
             command = popen.call_args.args[0]
             self.assertEqual(command[command.index("--color") + 1], "always")

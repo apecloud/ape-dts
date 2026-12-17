@@ -96,14 +96,19 @@ def manage(action, path, timeout, log_tail=200):
     if action == "wait":
         return wait_ready(compose, services, timeout)
     if action == "logs":
-        try:
-            output = compose("logs", "--no-color", "--tail", str(log_tail)).stdout
-        except subprocess.CalledProcessError as exc:
-            if exc.stderr:
-                print(exc.stderr, file=sys.stderr, flush=True)
-            raise
-        (logs / "docker.log").write_text(output, encoding="utf-8")
-        print(output, end="", flush=True)
+        args = [*command, "logs", "--no-color", "--tail", str(log_tail)]
+        with (logs / "docker.log").open("w", encoding="utf-8", buffering=1) as log:
+            with subprocess.Popen(args, cwd=path.parent, env=env, text=True, errors="replace",
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+                try:
+                    for line in process.stdout:
+                        log.write(console.ANSI.sub("", line))
+                        print(line, end="", flush=True)
+                    if process.wait():
+                        raise subprocess.CalledProcessError(process.returncode, args)
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
         return
 
     args = ("up", "-d", "--quiet-pull") if action == "up" else ("down", "-v")
@@ -111,7 +116,7 @@ def manage(action, path, timeout, log_tail=200):
 
     def record(message):
         with log.open("a", encoding="utf-8") as stream:
-            print(message.rstrip(), file=stream)
+            print(console.ANSI.sub("", message.rstrip()), file=stream)
 
     for attempt in range(RETRIES + 1):
         try:
