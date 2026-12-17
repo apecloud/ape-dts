@@ -68,6 +68,7 @@ class RunnerCatalog(NamedTuple):
     suites: dict[str, list]
     ci: dict[str, dict]
     descriptions: dict[str, str]
+    concurrency: dict[str, int]
 
 
 def description(spec, name):
@@ -89,7 +90,7 @@ def runner_ci(name, ci):
 
 def load_runners(path):
     """Separate the ordered suites from settings applied once per CI job."""
-    suite_lists, settings, descriptions = {}, {}, {}
+    suite_lists, settings, descriptions, concurrency = {}, {}, {}, {}
     for name, spec in load_mapping(path).items():
         if isinstance(spec, list):
             # Legacy lists attached Docker requirements to individual suites.
@@ -100,9 +101,17 @@ def load_runners(path):
                     if options.get("classic_docker_image_store"):
                         ci = options
             spec = {"suites": spec, "ci": ci}
-        if not isinstance(spec, dict) or spec.keys() - {"ci", "description", "suites"} or "suites" not in spec:
-            raise ValueError(f"{name}: expected suites and optional description and ci settings")
+        fields = {"ci", "description", "suites", "parallel", "concurrency"}
+        if not isinstance(spec, dict) or spec.keys() - fields or "suites" not in spec:
+            raise ValueError(f"{name}: expected suites and optional description, ci, parallel and concurrency")
+        parallel = spec.get("parallel", False)
+        limit = spec.get("concurrency", 2)
+        if not isinstance(parallel, bool):
+            raise ValueError(f"{name}: parallel must be a boolean")
+        if type(limit) is not int or limit < 1:
+            raise ValueError(f"{name}: concurrency must be a positive integer")
+        concurrency[name] = limit if parallel else 1
         descriptions[name] = description(spec, name)
         suite_lists[name] = spec["suites"]
         settings[name] = runner_ci(name, spec.get("ci", {}))
-    return RunnerCatalog(suite_lists, settings, descriptions)
+    return RunnerCatalog(suite_lists, settings, descriptions, concurrency)

@@ -144,6 +144,11 @@ class LegacyTests(CatalogTestCase):
                         for new, previous in LEGACY_NAMES.get(item["name"], {}).items():
                             expected = expected.replace(previous, new)
                         expected = json.loads(expected)
+                        # These suites publish distinct ports for concurrent runs.
+                        if item["name"] == "mysql_8_0_to_kafka_3_9_to_mysql_8_0" and name == "mysql-src":
+                            expected["ports"] = ["3313:3306"]
+                        if item["name"] == "pg_13_to_pg_13_lua":
+                            expected["ports"] = ["5443:5432" if name == "postgres-src" else "5444:5432"]
                         if old.startswith("mongo-sharding-") and old.endswith("-init"):
                             for service in (expected, spec):
                                 entrypoint = service["entrypoint"]

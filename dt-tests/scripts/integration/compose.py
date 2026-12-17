@@ -73,11 +73,11 @@ def render_cluster(name, version, spec, images):
     return services
 
 
-def render_suite(suite, topologies, images):
-    return render_services(resolve_suite(suite, topologies).clusters, images)
+def render_suite(suite, topologies, images, *, parallel=False):
+    return render_services(resolve_suite(suite, topologies).clusters, images, parallel=parallel)
 
 
-def render_services(clusters, images):
+def render_services(clusters, images, *, parallel=False):
     services = {}
     ports = {}
     for name, (version, cluster) in clusters.items():
@@ -101,6 +101,9 @@ def render_services(clusters, images):
                 if host in ports:
                     raise ValueError(f"port {host} shared by {ports[host]} and {service}")
                 ports[host] = service
+            if parallel:
+                # Compose scopes generated container names to this suite's unique project.
+                spec.pop("container_name", None)
             services[service] = spec
     for name, spec in services.items():
         for dependency in spec.get("depends_on", []):

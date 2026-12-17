@@ -1,5 +1,5 @@
-# Each top-level key names a CI job. Suites run in order, with teardown between suites.
-# Select a suite with --suite. Port overrides preserve the existing test URLs.
+# Each top-level key names a CI job. Suites run serially unless parallel is enabled.
+# Select a suite with --suite. Use overrides to give concurrent suites distinct host ports.
 # Each case is a nextest filter expression. Omit cases for environment-only suites.
 # Include both engine versions in suite names, e.g. redis_7_0_to_redis_7_0.
 # Specify a version for each cluster role, even when all versions match.
@@ -99,6 +99,8 @@ mssql_to_mssql:
         - 'test(/^tls::mssql::/)'
 
 redis_to_redis:
+  parallel: true
+  concurrency: 2
   description: Redis 7.0 and 8.0 standalone, cluster and multi-node replication
   suites:
     - name: redis_7_0_to_redis_7_0
@@ -292,6 +294,8 @@ mock_test_pg:
         - 'test(/^mock_test::pg_to_pg::from_17_3_4_to_17_3_4::/)'
 
 mysql_to_kafka_clickhouse_redis_tidb:
+  parallel: true
+  concurrency: 2
   description: MySQL 8.0 replication via Kafka 3.9 or to ClickHouse 24.10, Redis 7.0 and TiDB 7.1
   suites:
     - name: mysql_8_0_to_clickhouse_24_10
@@ -310,6 +314,10 @@ mysql_to_kafka_clickhouse_redis_tidb:
         src: "8.0"
         kafka: "3.9"
         dst: "8.0"
+      overrides:
+        src:
+          ports:
+            mysql: 3313
       cases:
         - 'test(/^mysql_to_kafka_to_mysql::/)'
 
@@ -505,6 +513,8 @@ pg_to_pg_cdc_data:
         - 'test(/^pg_to_pg::cdc_tests::test::cdc_(basic|big_packet|custom_type|nopk|postgis(_array)?)_test$/)'
 
 pg_to_pg_variants:
+  parallel: true
+  concurrency: 2
   description: PostgreSQL 13 replication topologies and Lua, plus PostgreSQL 17 TLS
   suites:
     - name: pg_13_to_pg_13_two_way
@@ -542,6 +552,13 @@ pg_to_pg_variants:
       versions:
         src: "13"
         dst: "13"
+      overrides:
+        src:
+          ports:
+            postgres: 5443
+        dst:
+          ports:
+            postgres: 5444
       cases:
         - 'test(/^pg_to_pg_lua::/)'
 
@@ -664,6 +681,8 @@ redis_to_redis_2_8:
         - 'test(/^redis_to_redis::snapshot_2_8_tests::/)'
 
 redis_to_redis_versions:
+  parallel: true
+  concurrency: 2
   description: Redis 4.0, 5.0, 6.0, 6.2 and 7.0 replication, FalkorDB 4.12.5, RedisBloom 2.6.3 and RedisJSON 2.6.4
   suites:
     - name: redis_4_0_to_redis_4_0

@@ -206,6 +206,14 @@ class TaskConfigTest(unittest.TestCase):
                         self.assertIn(path, configs)
                 cfg = configs[root / "snapshot/basic_test/src_to_kafka/task_config.ini"]
                 self.assertEqual(cfg["sinker"]["url"], "127.0.0.1:9093")
+                if name == "mysql_8_0_to_kafka_3_9_to_mysql_8_0":
+                    self.assertEqual(urlsplit(cfg["extractor"]["url"]).port, 3313)
+            if name == "pg_13_to_pg_13_lua":
+                lua = [cfg for path, cfg in configs.items() if path.parts[0] == "pg_to_pg_lua"]
+                self.assertTrue(lua)
+                for cfg in lua:
+                    self.assertEqual(urlsplit(cfg["extractor"]["url"]).port, 5443)
+                    self.assertEqual(urlsplit(cfg["sinker"]["url"]).port, 5444)
             if item.get("topology") == "mysql_to_starrocks":
                 port = 8041 if item["versions"]["dst"].startswith("2.") else 8030
                 ports = {urlsplit(cfg["sinker"]["stream_load_url"]).port for cfg in configs.values()

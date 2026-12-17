@@ -15,7 +15,9 @@ def run_cli(*args):
 class CatalogTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.suite_lists = load_runners(paths.SCRIPTS / "test_suites.yaml").suites
+        catalog = load_runners(paths.SCRIPTS / "test_suites.yaml")
+        cls.suite_lists = catalog.suites
+        cls.concurrency = catalog.concurrency
         cls.topologies, cls.images = load_topologies(paths.TOPOLOGIES)
 
     def cluster(self, topology, role):
@@ -24,4 +26,5 @@ class CatalogTestCase(unittest.TestCase):
     def render(self, runner, name=None):
         selected = suites.select_suites([runner], self.suite_lists, name)
         self.assertEqual(len(selected), 1)
-        return compose.render_suite(selected[0].config, self.topologies, self.images)
+        return compose.render_suite(selected[0].config, self.topologies, self.images,
+                                    parallel=self.concurrency.get(runner, 1) > 1)

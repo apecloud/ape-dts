@@ -186,9 +186,12 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(json.loads(summary.read_text())["status"], expected)
 
     def test_failed_cleanup_stops_even_with_keep_going(self):
+        config = self.root / "serial.yaml"
+        items = load_runners(paths.SCRIPTS / "test_suites.yaml").suites[self.runner]
+        config.write_text(yaml.safe_dump({self.runner: {"suites": items}}))
         self.manage.side_effect = [None, subprocess.CalledProcessError(1, "docker compose down")]
         with self.assertRaisesRegex(ValueError, "failed to stop services"):
-            run_cli("run", self.runner, "--run-dir", "cleanup", "--keep-going")
+            run_cli("run", self.runner, "--config", str(config), "--run-dir", "cleanup", "--keep-going")
         self.assertEqual([call.args[0] for call in self.manage.call_args_list], ["up", "down"])
         self.nextest.assert_called_once()
         directory = paths.RUNS / "cleanup" / self.runner

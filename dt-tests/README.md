@@ -27,7 +27,7 @@ python integration_test.py ci-summary redis_to_redis --suite redis_7_0_to_redis_
 Python, dependencies and all configurations. `make test` runs only the Python unit tests.
 The remaining Python examples assume an activated virtual environment in `dt-tests/scripts/`.
 
-A **runner** executes its **suites** in order. Each suite selects a topology, a version for each
+A **runner** executes its **suites** serially by default. Each suite selects a topology, a version for each
 cluster and nextest filters. Omitting `--suite` runs all enabled suites in that runner.
 For example, `python integration_test.py run mock_test_mysql` tests MySQL 5.7 and then 8.0.
 
@@ -48,7 +48,7 @@ with `--runner NAME`. Use `--suite` to narrow a single runner. See `help COMMAND
 | `validate [RUNNER]` | Check Compose and task rendering in memory. Defaults to all configured suites. |
 | `render` | Print one Compose document to stdout. Select by runner, suite name or `--topo`. |
 | `generate [RUNNER]` | Write Compose and task INIs without starting Docker. Defaults to all environments and skips service-free suites. |
-| `run RUNNER ...` | Generate, start, wait, test serially and clean up each suite. `run all` selects every enabled suite. |
+| `run RUNNER ...` | Generate, start, wait, test and clean up each suite. `run all` selects every enabled suite. |
 | `up RUNNER` | Generate and start one suite. Wait for readiness and leave services running. |
 | `wait RUNNER` | Recheck service health and initialization. |
 | `test RUNNER` | Test a running suite using saved INIs. Leave services running. |
@@ -204,6 +204,23 @@ python integration_test.py list-cases redis_local --config local.yaml
 python integration_test.py run redis_local --config local.yaml --run-dir basic
 ```
 
+### Parallel suites
+
+Set `parallel: true` and `concurrency: 2` alongside `suites` on a runner to run up to two suites
+at once. Parallel execution is opt-in. The limit defaults to 2 when enabled. Each suite runs
+one nextest case at a time. Use the previous CI job's CPU and memory P80/P95 and minimum
+free disk space to choose a limit. The CLI uses the saved YAML settings locally and in CI.
+
+The scheduler starts the first available suite in YAML order and reserves its host ports through
+cleanup. It can skip ahead while ports are busy. Use `overrides` on each conflicting role to
+publish different ports. For example, the MySQL to Kafka suite uses `src.ports.mysql: 3313`
+while MySQL to ClickHouse uses 3307. Compose and task INIs use the same overrides.
+Parallel runners use project-scoped container names and put default engine logs in each suite's
+`runtime/` directory. Check custom fixtures for other shared resources before enabling parallelism.
+
+On failure, active suites finish and clean up. New suites start only with `--keep-going`.
+Cleanup failure always stops new starts. The summary retains YAML order.
+
 ### Task connections and fixtures
 
 Whole-value placeholders such as `url={mysql_extractor_url}` resolve from the process
@@ -232,13 +249,13 @@ Avoid `--` in strings or JSON because the runner strips inline comments.
 ### CI execution
 
 The [workflow](../.github/workflows/integration-tests.yml) discovers runners dynamically.
-Jobs can run in parallel. Each job cleans up one suite before starting the next.
+Jobs run independently. Each job uses its runner’s parallelism settings.
 Set Docker options on the runner, for example `ci.classic_docker_image_store: true`
 for Redis 2.8. The Summary groups results and log downloads by runner and suite.
 In **Run integration test suites**, each running suite reports elapsed time every 30 seconds.
 After cleanup, expand the suite's log group to see individual test results. The title includes
 the description, duration, status and any failure reason. The final table stays visible below the groups.
-Local runs stream output directly to the terminal.
+Local serial runs stream output directly. Parallel runs display each completed suite together.
 
 Use both `pg_to_pg` and `pg_to_pg_cdc_data` for the full PostgreSQL 13 main test set.
 

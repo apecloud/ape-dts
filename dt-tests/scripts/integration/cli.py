@@ -28,7 +28,7 @@ COMMANDS = {
     ),
     "list-runners": Command(
         "[RUNNER ...] [--json]", "List runnable groups, suite descriptions and nextest filters.",
-        "Each runner becomes one CI job. Suites run in YAML order. --json prints only runner names.",
+        "Each runner becomes one CI job. Suites run serially unless parallel is enabled. --json prints only runner names.",
         ("list-runners --json", "list-runners mock_test_mysql"),
     ),
     "list-suites": Command(
@@ -77,16 +77,18 @@ COMMANDS = {
         ("generate", f"generate {REDIS} --run-dir preview"),
     ),
     "run": Command(
-        "RUNNER ... [--suite NAME] [--run-dir ID] [OPTIONS]", "Prepare, test and clean up each suite in order.",
+        "RUNNER ... [--suite NAME] [--run-dir ID] [OPTIONS]", "Prepare, test and clean up each suite.",
         "Select one suite with --suite or omit it for all enabled suites in the selected runners. "
         "Generate files, start services, wait for readiness (--timeout defaults to 120 seconds per attempt) "
-        "and run nextest serially. Startup and cleanup each retry up to 3 times after a failure. "
+        "and run one nextest case at a time per suite. Runner settings parallel: true and concurrency: 2 "
+        "allow two suites with disjoint host ports to overlap. The default is serial execution. "
+        "Startup and cleanup each retry up to 3 times after a failure. "
         "Remove services and volumes even after a failure. --keep-docker preserves one suite for debugging. "
         "--keep-going continues to later suites after a test failure, but cleanup failure stops the run. "
         "--no-fail-fast continues within the current suite. Use --show-test-output for passing test output. "
         "The final table shows each suite, its description, result, duration and any failure or skip reason. "
         "A host resource summary follows with average, P80, P95, peak and final usage sampled every 5 seconds. "
-        "Follow logs/suite.log during a run. GitHub Actions groups each suite's output after cleanup. "
+        "Follow logs/suite.log during a run. Parallel runs and GitHub Actions group each suite's output after cleanup. "
         "Use run all only for a full regression run. See logs/compose.log, logs/nextest.log and results/summary.json. "
         "On failure, --log-tail limits the Docker logs collected per service (default 200 lines).",
         (f"run {REDIS} --run-dir demo", "run mock_test_mysql --keep-going", f"run {DEBUG} --keep-docker"),

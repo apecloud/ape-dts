@@ -26,7 +26,7 @@ python integration_test.py ci-summary redis_to_redis --suite redis_7_0_to_redis_
 `make install` 创建 `dt-tests/scripts/.venv` 并安装依赖。`make check` 检查 Python、依赖和全部配置。
 `make test` 只运行 Python 单元测试。后面的 Python 示例都在 `dt-tests/scripts/` 下使用已激活的虚拟环境。
 
-**runner 决定执行顺序，suite 决定测试内容。** 一个 runner 包含多个按顺序执行的 suite。
+**runner 决定执行顺序，suite 决定测试内容。** 同一 runner 内的 suite 默认串行执行。
 每个 suite 指定一套拓扑、各集群的版本和 nextest 筛选表达式。省略 `--suite` 会运行该 runner
 下全部启用的套件。例如 `python integration_test.py run mock_test_mysql` 会依次测试 MySQL 5.7 和 8.0。
 
@@ -46,7 +46,7 @@ python integration_test.py ci-summary redis_to_redis --suite redis_7_0_to_redis_
 | `validate [RUNNER]` | 检查 Compose 和任务配置能否渲染。默认检查所有套件，不写文件。 |
 | `render` | 将单个套件的 Compose YAML 输出到终端，不落盘。可按 runner、套件名或 `--topo` 选择。 |
 | `generate [RUNNER]` | 生成 Compose 和任务 INI，不启动容器。默认生成全部环境，跳过无服务套件。 |
-| `run RUNNER ...` | 逐个生成配置、启动服务、等待就绪、串行测试并清理。`run all` 会运行全部启用套件。 |
+| `run RUNNER ...` | 为每个套件生成配置、启动服务、等待就绪、测试并清理。`run all` 会运行全部启用套件。 |
 | `up RUNNER` | 生成并启动一个套件，等待就绪后保留容器。 |
 | `wait RUNNER` | 复查已有服务的健康状态和初始化结果。 |
 | `test RUNNER` | 在已有环境中使用已保存的 INI 运行测试，保留容器。 |
@@ -193,6 +193,21 @@ python integration_test.py list-cases redis_local --config local.yaml
 python integration_test.py run redis_local --config local.yaml --run-dir basic
 ```
 
+### 并行运行套件
+
+在 runner 的 `suites` 同级设置 `parallel: true` 和 `concurrency: 2`，即可同时运行最多两个套件。
+默认串行，启用并行后并发度默认为 2。每个套件内部的 nextest 用例仍串行执行。
+可参考上轮 CI 的 CPU、内存 P80/P95 和最低可用磁盘空间选择并发度。本地和 CI 都使用 YAML 中的配置。
+
+调度器按 YAML 顺序优先启动端口可用的套件。端口保留到容器清理完成，等待期间可先启动后面没有冲突的套件。
+可用 `overrides` 修改冲突角色的映射端口。例如 MySQL 到 Kafka 的套件将 `src.ports.mysql` 改为 3313，
+与使用 3307 的 MySQL 到 ClickHouse 套件并行。Compose 和任务 INI 使用相同的端口配置。
+启用并行后，Compose 根据各套件的项目名生成容器名，引擎默认日志写到各套件的 `runtime/` 目录。
+自定义用例若依赖其他共享资源，开启并行前也需要做好隔离。
+
+测试失败后，已启动的套件继续执行并清理。只有指定 `--keep-going` 才会继续启动新套件。
+容器清理失败时始终停止调度新套件。汇总表保持 YAML 顺序。
+
 ### 任务连接与测试用例
 
 任务 INI 中的整值占位符（如 `url={mysql_extractor_url}`）按进程环境、`tests/.env.local`、
@@ -218,11 +233,11 @@ dst=dst
 ### CI 执行方式
 
 [集成测试工作流](../.github/workflows/integration-tests.yml) 动态发现 runner。不同 job 可并行，
-组内串行执行并在每个套件结束后清理。特殊 Docker 设置写在 runner 级别，例如 Redis 2.8 的
+组内按 runner 配置调度，每个套件结束后独立清理。特殊 Docker 设置写在 runner 级别，例如 Redis 2.8 的
 `ci.classic_docker_image_store: true`。Summary 按 runner 和 suite 展示结果及日志下载链接。
 在 **Run integration test suites** 步骤中，每个套件执行期间每 30 秒报告一次耗时。
 清理结束后，展开对应的日志分组即可查看各用例结果。分组标题包含描述、耗时、状态和失败原因。
-汇总表在分组外直接展示。本地运行时，终端仍实时显示日志。
+汇总表在分组外直接展示。本地串行运行时终端实时显示日志，并行运行时按套件完成顺序整组输出。
 
 完整的 PostgreSQL 13 主测试分布在 `pg_to_pg` 和 `pg_to_pg_cdc_data` 两组。
 

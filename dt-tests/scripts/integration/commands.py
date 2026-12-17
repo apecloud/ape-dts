@@ -2,6 +2,7 @@
 
 import subprocess
 from datetime import datetime
+from itertools import groupby
 
 import yaml
 
@@ -9,6 +10,7 @@ from . import compose, console, docker, paths, suite_log, suites, summary, task_
 from .config import convert_legacy_deployments, load_mapping, load_runners, load_topologies
 from .resources import ResourceMonitor
 from .runner import CleanupError, execute_suite, list_cases
+from .scheduler import schedule
 from .topology import resolve_suite
 
 
@@ -43,14 +45,14 @@ def saved_environment(args):
         docker.manage(args.action, path, args.timeout)
 
 
-def process_suite(args, run, entry, topologies, images, tasks, output=None):
+def process_suite(args, run, entry, topologies, images, tasks, output=None, *, parallel=False):
     runner, name, suite = entry
     if args.action == "list":
         suites.describe_suite(runner, name, suite, topologies)
         return
     resolved = resolve_suite(suite, topologies)
     if args.action != "test":
-        services = compose.render_services(resolved.clusters, images)
+        services = compose.render_services(resolved.clusters, images, parallel=parallel)
         rendered = task_config.render_tasks(tasks, suite.get("topology"), resolved)
         if args.action in ("validate", "filter"):
             return
@@ -61,7 +63,7 @@ def process_suite(args, run, entry, topologies, images, tasks, output=None):
             return
         if services:
             compose.write_compose(document, output)
-            task_config.write_tasks(output.parent / "tasks", rendered)
+            task_config.write_tasks(output.parent / "tasks", rendered, parallel=parallel)
             if args.action != "run":
                 print(f"Wrote {runner} / {name} to {output} ({len(rendered)} task configs)", flush=True)
             if args.action == "up":
@@ -85,13 +87,43 @@ def load_inputs(args, topologies, images):
     return images, tasks
 
 
-def run_suites(args, run, selected, descriptions, topologies, images):
+def run_suites(args, run, selected, catalog, topologies, images):
+    def run_one(entry, result):
+        nonlocal saved_runner
+        result.status = "failed"
+        output = None
+        try:
+            reuse = args.action == "test" and "topology" in entry.config
+            output = paths.compose_path(args.run_dir if reuse else run, entry.runner, entry.name)
+            if reuse and not output.is_file():
+                raise ValueError(f"missing saved environment: {output}")
+            if reuse:
+                saved_runner = output.parent.parent
+            with suite_log.record(output.parent, entry, result):
+                expression, services = process_suite(
+                    args, run, entry, topologies, images, tasks, output,
+                    parallel=catalog.concurrency[entry.runner] > 1,
+                )
+                execute_suite(output, expression, services, args, result)
+        except (ValueError, OSError, yaml.YAMLError, subprocess.CalledProcessError, KeyboardInterrupt) as exc:
+            if not result.reason:
+                result.fail(exc)
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            message = f"{entry.runner} / {entry.name}: {exc}"
+            if args.action != "run" or not args.keep_going or isinstance(exc, CleanupError):
+                raise ValueError(message) from exc
+            if result.duration_seconds is None or result.stage == "prepare":
+                console.status(f"❌ {message}", console.RED)
+            return entry.name
+        finally:
+            if output is not None and result.duration_seconds is not None:
+                result.save(output.parent)
+
     results = [summary.Result("skipped", description=entry.config.get("description", "-")) for entry in selected]
     failures = []
-    previous_runner = None
-    stopped = "Run stopped"
     monitor = ResourceMonitor()
-    runner_dir = None
+    saved_runner = None
     monitor.start()
     try:
         try:
@@ -100,39 +132,19 @@ def run_suites(args, run, selected, descriptions, topologies, images):
             for result in results:
                 result.fail(exc)
             raise
-        for entry, result in zip(selected, results):
-            if entry.runner != previous_runner and descriptions[entry.runner]:
-                previous_runner = entry.runner
-                console.status("▶ " + suites.with_description(entry.runner, descriptions[entry.runner]))
-            result.status = "failed"
-            output = None
-            try:
-                reuse = args.action == "test" and "topology" in entry.config
-                output = paths.compose_path(args.run_dir if reuse else run, entry.runner, entry.name)
-                if reuse and not output.is_file():
-                    raise ValueError(f"missing saved environment: {output}")
-                runner_dir = output.parent.parent
-                with suite_log.record(output.parent, entry, result):
-                    expression, services = process_suite(args, run, entry, topologies, images, tasks, output)
-                    execute_suite(output, expression, services, args, result)
-            except (ValueError, OSError, yaml.YAMLError, subprocess.CalledProcessError, KeyboardInterrupt) as exc:
-                if not result.reason:
-                    result.fail(exc)
-                if result.stage == "down":
-                    stopped = "Cleanup failed"
-                if isinstance(exc, KeyboardInterrupt):
-                    raise
-                message = f"{entry.runner} / {entry.name}: {exc}"
-                if args.action != "run" or not args.keep_going or isinstance(exc, CleanupError):
-                    raise ValueError(message) from exc
-                if result.duration_seconds is None or result.stage == "prepare":
-                    console.status(f"❌ {message}", console.RED)
-                failures.append(entry.name)
-            finally:
-                if output is not None and result.duration_seconds is not None:
-                    result.save(output.parent)
+        for runner, group in groupby(zip(selected, results), key=lambda job: job[0].runner):
+            jobs = list(group)
+            limit = min(catalog.concurrency[runner], len(jobs))
+            if catalog.descriptions[runner] or limit > 1:
+                title = suites.with_description(runner, catalog.descriptions[runner])
+                if limit > 1:
+                    title += f" · concurrency {limit}"
+                console.status("▶ " + title)
+            outcomes = schedule(jobs, limit, topologies, run_one)
+            failures.extend(name for name in outcomes if name)
     finally:
         report = monitor.finish()
+        stopped = "Cleanup failed" if any(r.stage == "down" for r in results) else "Run stopped"
         for result in results:
             if result.status == "skipped":
                 result.reason = stopped
@@ -145,10 +157,12 @@ def run_suites(args, run, selected, descriptions, topologies, images):
         if args.action == "run":
             for entry, result in zip(selected, results):
                 if result.duration_seconds is None:
-                    directory = paths.compose_path(run, entry.runner, entry.name).parent
-                    result.save(directory)
-                    runner_dir = directory.parent
-        if runner_dir:
+                    result.save(paths.compose_path(run, entry.runner, entry.name).parent)
+        if saved_runner:
+            monitor.save(saved_runner)
+        elif args.action == "run" or "topology" not in selected[0].config:
+            first = selected[0]
+            runner_dir = paths.compose_path(run, first.runner, first.name).parent.parent
             multiple = len({entry.runner for entry in selected}) > 1
             monitor.save(runner_dir.parent if multiple else runner_dir)
     if failures:
@@ -198,7 +212,7 @@ def execute(args):
 
     run = args.run_dir or datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     if args.action in ("run", "test"):
-        return run_suites(args, run, selected, catalog.descriptions, topologies, images)
+        return run_suites(args, run, selected, catalog, topologies, images)
 
     images, tasks = load_inputs(args, topologies, images)
     previous_runner = None
@@ -207,7 +221,7 @@ def execute(args):
             previous_runner = entry.runner
             print(suites.with_description(entry.runner, catalog.descriptions[entry.runner]))
         try:
-            process_suite(args, run, entry, topologies, images, tasks)
+            process_suite(args, run, entry, topologies, images, tasks, parallel=catalog.concurrency[entry.runner] > 1)
         except (ValueError, OSError, yaml.YAMLError, subprocess.CalledProcessError) as exc:
             raise ValueError(f"{entry.runner} / {entry.name}: {exc}") from exc
     if args.action == "validate":

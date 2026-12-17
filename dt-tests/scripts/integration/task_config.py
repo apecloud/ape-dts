@@ -9,6 +9,7 @@ from pathlib import Path
 
 from dotenv.main import DotEnv, resolve_variables
 
+from . import paths
 from .endpoints import db_type, update_endpoint
 
 TASK_FILES = {"task_config.ini", "struct_task_config.ini"}
@@ -209,7 +210,7 @@ def render_tasks(catalog, topology, resolved):
     return rendered
 
 
-def write_tasks(directory, rendered):
+def write_tasks(directory, rendered, *, parallel=False):
     if directory.resolve() != directory:
         raise ValueError(f"task path cannot contain symlinks: {directory}")
     for relative, sections in rendered.items():
@@ -219,6 +220,9 @@ def write_tasks(directory, rendered):
         path.parent.mkdir(parents=True, exist_ok=True)
         ini = configparser.ConfigParser(interpolation=None)
         ini.read_dict(sections)
+        # Rust resolves runtime paths relative to the workspace root.
+        if parallel and ini.get("runtime", "log_dir", fallback="") in ("./logs", "logs"):
+            ini["runtime"]["log_dir"] = os.path.relpath(directory.parent / "runtime", paths.ROOT)
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
             ini.write(stream, space_around_delimiters=False)
         Path(stream.name).replace(path)
