@@ -33,6 +33,7 @@ use crate::{
 
 pub struct RedisClusterPsyncExtractor {
     pub base_extractor: BaseExtractor,
+    pub rdb_split_threshold_mb: u64,
     pub extract_state: ExtractState,
     pub url: String,
     pub connection_auth: ConnectionAuthConfig,
@@ -212,6 +213,7 @@ impl RedisClusterPsyncExtractor {
         let heartbeat_hash_tag = Self::heartbeat_hash_tag(&node);
 
         Ok(RedisPsyncExtractor {
+            rdb_split_threshold_mb: self.rdb_split_threshold_mb,
             conn: RedisClient::new(&node_url, &self.connection_auth).await?,
             progress: self.progress.clone(),
             repl_port: self.repl_port,

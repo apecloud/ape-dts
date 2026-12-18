@@ -399,11 +399,7 @@ impl RedisTestRunner {
             let src_kvs = self.redis_util.get_hash_entry(src_conn, key);
             let dst_node_conn = self.dst_conn.get_node_conn_by_key(key);
             let dst_kvs = self.redis_util.get_hash_entry(dst_node_conn, key);
-            println!(
-                "compare results for hash entries, \r\n src_kvs: {:?} \r\n dst_kvs: {:?}",
-                src_kvs, dst_kvs
-            );
-
+            println!("compare hash entries for db={db}, key={key}");
             if self.filter.filter(rid!(db)).unwrap() {
                 println!("filtered, db: {}, key: {}", db, key);
                 assert_eq!(dst_kvs.len(), 0);
@@ -529,11 +525,7 @@ impl RedisTestRunner {
             (&src_result, &dst_result)
         };
 
-        println!(
-            "compare results for cmd: {}, \r\n src_kvs: {:?} \r\n dst_kvs: {:?}",
-            cmd, src_to_compare, dst_to_compare
-        );
-
+        println!("compare results for cmd: {cmd}");
         if self.filter.filter(rid!(db)).unwrap() {
             println!("filtered, db: {}, key: {}", db, key);
             match dst_to_compare {

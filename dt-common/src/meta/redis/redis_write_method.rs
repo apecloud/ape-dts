@@ -2,8 +2,9 @@ use std::{convert::Infallible, str::FromStr};
 
 use strum::IntoStaticStr;
 
-#[derive(Clone, IntoStaticStr, Debug)]
+#[derive(Clone, Copy, Debug, Default, IntoStaticStr, PartialEq, Eq)]
 pub enum RedisWriteMethod {
+    #[default]
     #[strum(serialize = "restore")]
     Restore,
 

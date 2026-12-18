@@ -160,6 +160,7 @@ pub enum ExtractorConfig {
         connection_auth: ConnectionAuthConfig,
         repl_port: u64,
         is_cluster: Option<bool>,
+        rdb_split_threshold_mb: u64,
     },
 
     RedisCdc {
@@ -184,10 +185,12 @@ pub enum ExtractorConfig {
         heartbeat_interval_secs: u64,
         heartbeat_key: String,
         is_cluster: Option<bool>,
+        rdb_split_threshold_mb: u64,
     },
 
     RedisSnapshotFile {
         file_path: String,
+        rdb_split_threshold_mb: u64,
     },
 
     RedisScan {

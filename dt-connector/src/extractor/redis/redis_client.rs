@@ -9,7 +9,7 @@ use dt_common::{
     meta::redis::{command::cmd_encoder::CmdEncoder, redis_object::RedisCmd},
     utils::redis_util::RedisUtil,
 };
-use futures::{executor::block_on, future::Either};
+use futures::future::Either;
 use futures_rustls::{client::TlsStream, TlsConnector};
 use rustls::pki_types::ServerName;
 use url::Url;
@@ -25,7 +25,7 @@ pub struct RedisClient {
 #[async_trait]
 impl StreamReader for RedisClient {
     async fn read_bytes(&mut self, size: usize) -> anyhow::Result<Vec<u8>> {
-        block_on(self.read_bytes(size))
+        self.read_bytes(size).await
     }
 }
 
