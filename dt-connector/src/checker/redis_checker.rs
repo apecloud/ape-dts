@@ -12,7 +12,10 @@ use dt_common::{
     meta::{
         dt_data::{DtData, DtItem},
         redis::{
-            rdb_value::{RdbValue, RedisStream},
+            rdb_value::{
+                types::{RDB_TYPE_MODULE, RDB_TYPE_MODULE_2},
+                RdbValue, RedisStream,
+            },
             redis_entry::RedisEntry,
             redis_object::RedisObject,
         },
@@ -29,6 +32,7 @@ use super::{
     base_checker::{is_summary_consistent, CheckContext},
     check_log::{CheckLog, CheckTableSummaryLog, DiffColValue},
 };
+use crate::extractor::redis::rdb::rdb_parser::RdbParser;
 
 const STRING_CHUNK_BYTES: usize = 64 * 1024;
 type Differences = HashMap<String, DiffColValue>;
@@ -143,7 +147,7 @@ impl RedisChecker {
     fn target_database(&self, db: i64) -> anyhow::Result<i64> {
         map_db(self.router.as_ref(), db)
     }
-    async fn compare_snapshot(&mut self, entry: &RedisEntry) -> anyhow::Result<Outcome> {
+    async fn compare_snapshot(&mut self, entry: &mut RedisEntry) -> anyhow::Result<Outcome> {
         let db = self.target_database(entry.db_id)?;
         let key = entry.key.as_bytes();
         let source_expiry = match entry.expire_at_ms {
@@ -196,7 +200,7 @@ impl RedisChecker {
                 ),
             );
         }
-        let after = metadata(&mut self.target, db, key, self.clock).await?;
+        let after = metadata(&mut self.target, db, entry.key.as_bytes(), self.clock).await?;
         if before.kind != after.kind || !before.expiry.same(&after.expiry, self.tolerance) {
             return Ok(Outcome::Unstable);
         }
@@ -209,10 +213,11 @@ impl RedisChecker {
 
     async fn snapshot_content_diff(
         &mut self,
-        entry: &RedisEntry,
+        entry: &mut RedisEntry,
         db: i64,
         kind: &str,
     ) -> anyhow::Result<Option<DiffColValue>> {
+        RdbParser::decode_raw(entry).await?;
         let key = entry.key.as_bytes();
         let expected_len = match (&entry.rdb_value, &entry.value) {
             (Some(RdbValue::Metadata(meta)), _) => meta.logic_len,
@@ -464,10 +469,7 @@ impl RedisChecker {
     pub fn sink_ids(&self) -> Vec<String> {
         self.target.node_ids()
     }
-    async fn compare_item(&mut self, item: &DtItem) -> anyhow::Result<Outcome> {
-        let DtData::Redis { entry } = &item.dt_data else {
-            bail!("Redis checker received non-Redis data")
-        };
+    async fn compare_item(&mut self, entry: &mut RedisEntry) -> anyhow::Result<Outcome> {
         match self.compare_snapshot(entry).await {
             Err(error) if unstable_read(&error) => Ok(Outcome::Unstable),
             result => result,
@@ -485,18 +487,18 @@ impl RedisChecker {
         let mut pending = Vec::new();
         let mut checked = 0;
         for item in items {
-            let entry = match &item.dt_data {
+            let mut entry = match item.dt_data {
                 DtData::Heartbeat {} | DtData::Begin { .. } | DtData::Commit { .. } => continue,
                 DtData::Redis { entry } => entry,
                 _ => bail!("Redis checker received non-Redis data"),
             };
-            let Some(key) = snapshot_key(entry) else {
+            let Some(key) = snapshot_key(&entry) else {
                 continue;
             };
             if !self.selected(&key)? {
                 continue;
             }
-            if matches!(entry.value, RedisObject::Module(_)) {
+            if matches!(entry.value_type_byte, RDB_TYPE_MODULE | RDB_TYPE_MODULE_2) {
                 log_warn!(
                     "skip Redis module value check: db={}, key_hex={}",
                     key.db,
@@ -511,11 +513,11 @@ impl RedisChecker {
             if matches!(entry.rdb_value, Some(RdbValue::Metadata(_))) {
                 self.length_only_count += 1;
             }
-            let outcome = self.compare_item(&item).await?;
+            let outcome = self.compare_item(&mut entry).await?;
             self.record_checked(&key.db, 1)?;
             checked += 1;
             if !matches!(outcome, Outcome::Equal) {
-                pending.push((item, key, outcome));
+                pending.push((entry, key, outcome));
             }
         }
         // Retain the incoming snapshot only for this bounded batch, including retries.
@@ -525,10 +527,10 @@ impl RedisChecker {
             }
             sleep(Duration::from_secs(self.ctx.retry_interval_secs)).await;
             let mut remaining = Vec::new();
-            for (item, key, _) in pending {
-                let outcome = self.compare_item(&item).await?;
+            for (mut entry, key, _) in pending {
+                let outcome = self.compare_item(&mut entry).await?;
                 if !matches!(outcome, Outcome::Equal) {
-                    remaining.push((item, key, outcome));
+                    remaining.push((entry, key, outcome));
                 }
             }
             pending = remaining;

@@ -1,3 +1,5 @@
+use std::io::Cursor;
+
 use anyhow::{bail, Context};
 use dt_common::meta::redis::{
     rdb_value::RdbValue, redis_entry::RedisEntry, redis_object::RedisCmd,
@@ -38,6 +40,20 @@ impl<'a> RdbParser<'a> {
             idle: 0,
             freq: 0,
         }
+    }
+
+    /// Replace the encoded value in place so a checker retry reuses the decoded object.
+    pub(crate) async fn decode_raw(entry: &mut RedisEntry) -> anyhow::Result<()> {
+        let Some(RdbValue::Raw(raw)) = &entry.rdb_value else {
+            return Ok(());
+        };
+        let mut cursor = Cursor::new(raw.as_slice());
+        let mut reader = RdbReader::new(&mut cursor, raw.len());
+        entry.value = EntryParser::read_object(&mut reader, entry.value_type_byte, &entry.key)
+            .await
+            .with_context(|| DtError::redis_rdb("failed to decode Redis RDB value"))?;
+        entry.rdb_value = None;
+        Ok(())
     }
 
     pub async fn load_meta(&mut self) -> anyhow::Result<String> {
@@ -243,8 +259,6 @@ impl<'a> RdbParser<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
-
     use dt_common::meta::redis::rdb_value::RdbMetadata;
     use dt_common::{
         error::{ErrorCode, ErrorReport},
@@ -329,10 +343,16 @@ mod tests {
             (stream, "stream", 1),
         ] {
             let encoded_size = data.len() - 3;
-            let raw = parse(data.clone(), 1, None).await;
+            let mut raw = parse(data.clone(), 1, None).await;
             assert_eq!(raw.len(), 1);
-            assert_eq!(raw[0].value.get_type(), kind);
-            assert!(matches!(&raw[0].rdb_value, Some(RdbValue::Raw(bytes)) if bytes == &data[3..]));
+            let entry = &mut raw[0];
+            assert_eq!(entry.get_type(), kind);
+            assert!(matches!(entry.value, RedisObject::Unknown));
+            assert!(matches!(&entry.rdb_value, Some(RdbValue::Raw(bytes)) if bytes == &data[3..]));
+            assert_eq!(entry.get_data_malloc_size(), 1 + encoded_size);
+            RdbParser::decode_raw(entry).await.unwrap();
+            assert!(entry.rdb_value.is_none());
+            assert_eq!(entry.value.get_type(), kind);
             let mut split = parse(data, 0, None).await;
             let entry = split.pop().unwrap();
             assert_eq!(entry.get_type(), kind);
@@ -370,7 +390,7 @@ mod tests {
             if split {
                 assert!(matches!(entry.rdb_value, Some(RdbValue::String(_))));
             } else {
-                assert!(matches!(entry.value, RedisObject::String(_)));
+                assert!(matches!(entry.value, RedisObject::Unknown));
                 assert!(
                     matches!(&entry.rdb_value, Some(RdbValue::Raw(bytes)) if bytes.len() == dump_size - 11)
                 );
@@ -483,8 +503,6 @@ mod tests {
             assert_eq!(next.cmd.restore_expire_at_ms, None);
             if mb == 0 {
                 assert_eq!(next_metadata(&mut parser).await.logic_len, 1);
-            } else {
-                assert!(matches!(next.value, RedisObject::String(_)));
             }
             assert!(parser.load_entry().await.unwrap().is_none());
         }
@@ -607,7 +625,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn intset_members_are_decoded_for_rewrite_and_statistics() {
+    async fn intset_members_are_decoded_for_rewrite_and_check() {
         for width in [2u32, 4, 8] {
             let mut data = vec![11, 1, b'k', (8 + 2 * width) as u8];
             data.extend_from_slice(&width.to_le_bytes());
@@ -618,8 +636,9 @@ mod tests {
             let entries = parse(data.clone(), 0, Some(7.0)).await;
             assert_eq!(entries[1].cmd.args_to_string(), ["sadd", "k", "-17"]);
             assert_eq!(entries[2].cmd.args_to_string(), ["sadd", "k", "42"]);
-            let stats = parse(data, 1, None).await;
-            let RedisObject::Set(set) = &stats[0].value else {
+            let mut entry = parse(data, 1, None).await.pop().unwrap();
+            RdbParser::decode_raw(&mut entry).await.unwrap();
+            let RedisObject::Set(set) = entry.value else {
                 panic!("expected set")
             };
             assert_eq!(set.elements[0].as_bytes(), b"-17");
@@ -763,17 +782,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pre_ga_hash_deadlines_are_absolute_and_counted_as_decoded_bytes() {
+    async fn pre_ga_hash_deadlines_are_absolute() {
         let mut data = vec![22, 1, b'k', 1, 0x81];
         data.extend_from_slice(&4102444800000u64.to_be_bytes());
         data.extend_from_slice(&[1, b'f', 1, b'v']);
 
         let entries = parse(data.clone(), 1, None).await;
         assert!(matches!(&entries[0].rdb_value, Some(RdbValue::Raw(bytes)) if bytes == &data[3..]));
-        assert_eq!(
-            entries[0].get_data_malloc_size(),
-            2 + 1 + 1 + 13 + data.len() - 3
-        );
+        assert_eq!(entries[0].get_data_malloc_size(), 1 + data.len() - 3);
 
         let entries = parse(data, 0, Some(7.4)).await;
         assert_commands(
@@ -791,7 +807,8 @@ mod tests {
         let mut data = vec![24, 1, b'k'];
         data.extend(4102444800000u64.to_le_bytes());
         data.extend([1, 1, 1, b'f', 1, b'v']);
-        let entry = parse(data.clone(), 1, None).await.pop().unwrap();
+        let mut entry = parse(data.clone(), 1, None).await.pop().unwrap();
+        RdbParser::decode_raw(&mut entry).await.unwrap();
         let RedisObject::Hash(hash) = entry.value else {
             panic!("checker needs the field expiration");
         };
@@ -856,16 +873,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compressed_values_keep_encoded_statistics_and_decoded_queue_size() {
+    async fn compressed_list_is_queued_as_raw_and_decoded_once_for_checking() {
         // LZF encodes 32 copies of 'a' in five bytes.
         let data = vec![1, 1, b'k', 2, 0xc3, 5, 32, 0, b'a', 0xe0, 22, 0, 1, b'b'];
-        let entries = parse(data, 1, None).await;
-        assert_eq!(entries.len(), 1);
-        let entry = &entries[0];
+        let mut entry = parse(data, 1, None).await.pop().unwrap();
         assert!(entry.cmd.args.is_empty());
         assert!(matches!(&entry.rdb_value, Some(RdbValue::Raw(bytes)) if bytes.len() == 11));
-        // The encoded value and decoded object are both queued for an unsplit key.
-        assert_eq!(entry.get_data_malloc_size(), 1 + 1 + 32 + 1 + 11);
+        assert_eq!(entry.get_data_malloc_size(), 1 + 11);
+        RdbParser::decode_raw(&mut entry).await.unwrap();
+        assert!(entry.rdb_value.is_none());
+        RdbParser::decode_raw(&mut entry).await.unwrap();
         let RedisObject::List(list) = &entry.value else {
             panic!("expected list")
         };
@@ -928,7 +945,7 @@ mod tests {
         for (version, replace) in [(2.8, false), (3.0, true), (7.0, true)] {
             let mut entry = parse(data.clone(), 1, None).await.pop().unwrap();
             assert!(entry.cmd.args.is_empty());
-            assert_eq!(entry.get_data_malloc_size(), 1 + 3 + 1 + 2);
+            assert_eq!(entry.get_data_malloc_size(), 1 + 3);
             assert!(matches!(&entry.rdb_value, Some(RdbValue::Raw(bytes)) if bytes == &data[3..]));
             EntryRewriter::rewrite(&mut entry, version).unwrap();
             assert!(entry.rdb_value.is_none());
