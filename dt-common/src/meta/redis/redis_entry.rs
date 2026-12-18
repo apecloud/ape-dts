@@ -2,6 +2,7 @@ use anyhow::Context;
 
 use super::{
     command::key_parser::KeyParser,
+    rdb_value::RdbValue,
     redis_object::{RedisCmd, RedisObject, RedisString},
 };
 
@@ -18,8 +19,7 @@ pub struct RedisEntry {
     pub key: RedisString,
     pub value: RedisObject,
     pub value_type_byte: u8,
-    // Encoded value length for RDB statistics, independent of the decoded queue payload.
-    pub rdb_value_size: Option<usize>,
+    pub rdb_value: Option<RdbValue>,
 
     pub cmd: RedisCmd,
     pub data_size: usize,
@@ -40,7 +40,7 @@ impl RedisEntry {
             key: RedisString::new(),
             value: RedisObject::Unknown,
             value_type_byte: 0,
-            rdb_value_size: None,
+            rdb_value: None,
 
             cmd: RedisCmd::new(),
             data_size: 0,
@@ -53,12 +53,19 @@ impl RedisEntry {
         if self.data_size > 0 {
             self.data_size
         } else {
-            self.key.bytes.len() + self.value.get_malloc_size() + self.cmd.get_malloc_size()
+            self.key.bytes.len()
+                + self.value.get_malloc_size()
+                + self.cmd.get_malloc_size()
+                + self.rdb_value.as_ref().map_or(0, RdbValue::get_malloc_size)
         }
     }
 
     pub fn get_type(&self) -> String {
-        self.value.get_type()
+        if self.rdb_value.is_some() {
+            RedisObject::rdb_type_name(self.value_type_byte).to_string()
+        } else {
+            self.value.get_type()
+        }
     }
 
     pub fn cal_slots(&mut self, key_parser: &KeyParser) -> anyhow::Result<Vec<u16>> {

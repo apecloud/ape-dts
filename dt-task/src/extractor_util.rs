@@ -12,7 +12,7 @@ use dt_common::{
         config_token_parser::{ConfigTokenParser, TokenEscapePair},
         extractor_config::ExtractorConfig,
         sinker_config::SinkerConfig,
-        task_config::TaskConfig,
+        task_config::{TaskConfig, DEFAULT_RDB_SPLIT_THRESHOLD_MB},
     },
     error::DtError,
     meta::{
@@ -26,7 +26,7 @@ use dt_common::{
         pg::pg_meta_manager::PgMetaManager,
         position::Progress,
         rdb_meta_manager::RdbMetaManager,
-        redis::redis_statistic_type::RedisStatisticType,
+        redis::{redis_statistic_type::RedisStatisticType, redis_write_method::RedisWriteMethod},
     },
     monitor::task_monitor_handle::TaskMonitorHandle,
     time_filter::TimeFilter,
@@ -60,8 +60,7 @@ use dt_connector::{
             pg_struct_extractor::PgStructExtractor,
         },
         redis::{
-            rdb::entry_rewriter::EntryRewriter, redis_client::RedisClient,
-            redis_cluster_psync_extractor::RedisClusterPsyncExtractor,
+            redis_client::RedisClient, redis_cluster_psync_extractor::RedisClusterPsyncExtractor,
             redis_psync_extractor::RedisPsyncExtractor,
             redis_reshard_extractor::RedisReshardExtractor,
             redis_scan_extractor::RedisScanExtractor,
@@ -86,6 +85,29 @@ pub struct ExtractorUtil {}
 impl ExtractorUtil {
     fn use_mongo_raw_document(sinker: &SinkerConfig, sink_type: &SinkType) -> bool {
         matches!(sinker, SinkerConfig::Mongo { .. }) && matches!(sink_type, SinkType::Write)
+    }
+
+    // Preserve legacy rewrite behavior for writes without changing standalone checks.
+    fn redis_split_threshold_mb(config: &TaskConfig, threshold_mb: u64) -> u64 {
+        match (&config.sinker_basic.sink_type, &config.sinker) {
+            (
+                SinkType::Write,
+                SinkerConfig::Redis {
+                    method: RedisWriteMethod::Rewrite,
+                    ..
+                },
+            ) => 0,
+            _ => threshold_mb,
+        }
+    }
+
+    pub(crate) fn is_redis_snapshot(extractor: &ExtractorConfig) -> bool {
+        matches!(
+            extractor,
+            ExtractorConfig::RedisSnapshot { .. }
+                | ExtractorConfig::RedisSnapshotFile { .. }
+                | ExtractorConfig::RedisSnapshotAndCdc { .. }
+        )
     }
 
     fn sample_rate(config: &TaskConfig, extractor_config: &ExtractorConfig) -> Option<u8> {
@@ -136,19 +158,6 @@ impl ExtractorUtil {
         };
 
         let filter = config.build_filter()?;
-
-        let rewriter = if let Some((method, threshold_mb)) = config.redis_snapshot_write() {
-            let target = &config.sinker_basic;
-            let mut conn =
-                RedisUtil::create_redis_conn(&target.url, &target.connection_auth).await?;
-            Some(EntryRewriter::new(
-                method,
-                threshold_mb,
-                RedisUtil::get_redis_version(&mut conn)?,
-            ))
-        } else {
-            None
-        };
 
         let extractor: Box<dyn Extractor + Send> = match extractor_config.to_owned() {
             ExtractorConfig::MysqlSnapshot {
@@ -595,14 +604,17 @@ impl ExtractorUtil {
                 connection_auth,
                 repl_port,
                 is_cluster,
+                rdb_split_threshold_mb,
             } => {
+                let rdb_split_threshold_mb =
+                    Self::redis_split_threshold_mb(config, rdb_split_threshold_mb);
                 let mut conn = RedisUtil::create_redis_conn(&url, &connection_auth)
                     .await
                     .context("failed to create Redis extractor connection")?;
                 let is_cluster = RedisUtil::is_redis_cluster(&mut conn, is_cluster);
                 if is_cluster {
                     let extractor = RedisClusterPsyncExtractor {
-                        rewriter,
+                        rdb_split_threshold_mb,
                         url,
                         connection_auth,
                         repl_port,
@@ -620,7 +632,7 @@ impl ExtractorUtil {
                 }
 
                 let extractor = RedisPsyncExtractor {
-                    rewriter,
+                    rdb_split_threshold_mb,
                     conn: RedisClient::new(&url, &connection_auth).await?,
                     progress,
                     repl_port,
@@ -641,9 +653,15 @@ impl ExtractorUtil {
                 Box::new(extractor)
             }
 
-            ExtractorConfig::RedisSnapshotFile { file_path } => {
+            ExtractorConfig::RedisSnapshotFile {
+                file_path,
+                rdb_split_threshold_mb,
+            } => {
                 let extractor = RedisSnapshotFileExtractor {
-                    rewriter,
+                    rdb_split_threshold_mb: Self::redis_split_threshold_mb(
+                        config,
+                        rdb_split_threshold_mb,
+                    ),
                     file_path,
                     filter,
                     base_extractor,
@@ -690,7 +708,7 @@ impl ExtractorUtil {
                 let is_cluster = RedisUtil::is_redis_cluster(&mut conn, is_cluster);
                 if is_cluster {
                     let extractor = RedisClusterPsyncExtractor {
-                        rewriter,
+                        rdb_split_threshold_mb: DEFAULT_RDB_SPLIT_THRESHOLD_MB,
                         url,
                         connection_auth,
                         repl_port,
@@ -708,7 +726,7 @@ impl ExtractorUtil {
                 }
 
                 let extractor = RedisPsyncExtractor {
-                    rewriter,
+                    rdb_split_threshold_mb: DEFAULT_RDB_SPLIT_THRESHOLD_MB,
                     conn: RedisClient::new(&url, &connection_auth).await?,
                     repl_id,
                     repl_offset,
@@ -738,14 +756,17 @@ impl ExtractorUtil {
                 heartbeat_interval_secs,
                 heartbeat_key,
                 is_cluster,
+                rdb_split_threshold_mb,
             } => {
+                let rdb_split_threshold_mb =
+                    Self::redis_split_threshold_mb(config, rdb_split_threshold_mb);
                 let mut conn = RedisUtil::create_redis_conn(&url, &connection_auth)
                     .await
                     .context("failed to create Redis extractor connection")?;
                 let is_cluster = RedisUtil::is_redis_cluster(&mut conn, is_cluster);
                 if is_cluster {
                     let extractor = RedisClusterPsyncExtractor {
-                        rewriter,
+                        rdb_split_threshold_mb,
                         url,
                         connection_auth,
                         repl_port,
@@ -763,7 +784,7 @@ impl ExtractorUtil {
                 }
 
                 let extractor = RedisPsyncExtractor {
-                    rewriter,
+                    rdb_split_threshold_mb,
                     conn: RedisClient::new(&url, &connection_auth).await?,
                     progress,
                     repl_port,
@@ -951,6 +972,55 @@ mod tests {
     use dt_common::config::connection_auth_config::ConnectionAuthConfig;
 
     use super::*;
+
+    #[test]
+    fn redis_legacy_rewrite_overrides_the_split_threshold_only_for_writes() {
+        use configparser::ini::Ini;
+        use dt_common::config::ini_loader::IniLoader;
+
+        for (sink_type, method, setting, configured, effective) in [
+            ("write", "rewrite", "", 512, 0),
+            ("write", "rewrite", "rdb_split_threshold_mb=10", 10, 0),
+            ("write", "restore", "rdb_split_threshold_mb=10", 10, 10),
+            ("write", "restore", "rdb_split_threshold_mb=0", 0, 0),
+            ("check", "rewrite", "", 512, 512),
+            ("check", "rewrite", "rdb_split_threshold_mb=1", 1, 1),
+            ("check", "rewrite", "rdb_split_threshold_mb=0", 0, 0),
+        ] {
+            let mut ini = Ini::new();
+            ini.read(format!(
+                r#"[extractor]
+db_type=redis
+extract_type=snapshot
+url=redis://127.0.0.1:6379
+{setting}
+
+[sinker]
+db_type=redis
+sink_type={sink_type}
+method={method}
+url=redis://127.0.0.1:6380
+
+[parallelizer]
+parallel_type=redis
+"#
+            ))
+            .unwrap();
+            let config = TaskConfig::from_loader(&IniLoader { ini }).unwrap();
+            let ExtractorConfig::RedisSnapshot {
+                rdb_split_threshold_mb,
+                ..
+            } = &config.extractor
+            else {
+                panic!("expected a Redis snapshot");
+            };
+            assert_eq!(*rdb_split_threshold_mb, configured);
+            assert_eq!(
+                ExtractorUtil::redis_split_threshold_mb(&config, *rdb_split_threshold_mb),
+                effective
+            );
+        }
+    }
 
     fn mongo_sinker() -> SinkerConfig {
         SinkerConfig::Mongo {

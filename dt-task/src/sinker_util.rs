@@ -411,6 +411,11 @@ impl SinkerUtil {
                 let mut conn = RedisUtil::create_redis_conn(&url, &connection_auth)
                     .await
                     .context("failed to create Redis sinker connection")?;
+                let version = if ExtractorUtil::is_redis_snapshot(&config.extractor) {
+                    Some(RedisUtil::get_redis_version(&mut conn)?)
+                } else {
+                    None
+                };
                 let is_cluster = RedisUtil::is_redis_cluster(&mut conn, is_cluster);
                 let router = config.build_router()?;
                 if let Some(router) = &router {
@@ -433,11 +438,12 @@ impl SinkerUtil {
 
                 let mut add_sinker = |conn, cluster_node| -> anyhow::Result<()> {
                     let sinker = RedisSinker {
+                        version,
                         cluster_node,
                         conn,
                         batch_size,
                         now_db_id: -1,
-                        skipped_keys: Default::default(),
+                        cmd_expiration: Default::default(),
                         meta_manager: meta_manager.clone(),
                         base_sinker: BaseSinker::new(monitor.clone(), monitor_interval),
                         data_marker: data_marker.clone(),

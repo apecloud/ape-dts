@@ -1,39 +1,45 @@
 use std::vec::IntoIter;
 
+use anyhow::bail;
+use dt_common::error::DtError;
+
 use crate::extractor::redis::rdb::{entry_parser::ElementParser, reader::RdbReader};
 
-// A possible RESTORE needs the encoded bytes. Retain decoded elements only
-// until the rewrite decision, then resume at the next unread element.
-pub(super) struct BufferedElements<P: ElementParser> {
-    prefix: IntoIter<P::Elem>,
-    parser: Option<P>,
+pub(super) enum Elements<P: ElementParser> {
+    Complete(Vec<P::Elem>),
+    Split(BufferedElements<P>),
 }
 
-impl<P: ElementParser> BufferedElements<P> {
+// Drain the decoded prefix before resuming at the next unread member.
+pub(super) struct BufferedElements<P: ElementParser> {
+    prefix: IntoIter<P::Elem>,
+    parser: P,
+}
+
+impl<P: ElementParser> Elements<P> {
     pub(super) async fn read_prefix(
         mut parser: P,
         reader: &mut RdbReader<'_>,
-        threshold: usize,
     ) -> anyhow::Result<Self> {
         let mut prefix = Vec::new();
         // Decode at least one member before allowing DEL.
         while let Some(elem) = parser.next_elem(reader).await? {
-            if threshold != usize::MAX {
-                prefix.push(elem);
-            }
-            if reader.raw_limit == 0 {
-                return Ok(Self {
+            prefix.push(elem);
+            if reader.raw_limit_bytes == 0 {
+                return Ok(Self::Split(BufferedElements {
                     prefix: prefix.into_iter(),
-                    parser: Some(parser),
-                });
+                    parser,
+                }));
             }
         }
-        Ok(Self {
-            prefix: prefix.into_iter(),
-            parser: None,
-        })
+        if prefix.is_empty() {
+            bail!(DtError::redis_rdb("empty Redis collection"));
+        }
+        Ok(Self::Complete(prefix))
     }
+}
 
+impl<P: ElementParser> BufferedElements<P> {
     pub(super) async fn next_elem(
         &mut self,
         reader: &mut RdbReader<'_>,
@@ -44,17 +50,6 @@ impl<P: ElementParser> BufferedElements<P> {
             }
             return Ok(Some(elem));
         }
-        let Some(parser) = &mut self.parser else {
-            return Ok(None);
-        };
-        let elem = parser.next_elem(reader).await?;
-        if elem.is_none() {
-            self.parser = None;
-        }
-        Ok(elem)
-    }
-
-    pub(super) fn buffered(&self) -> &[P::Elem] {
-        self.prefix.as_slice()
+        self.parser.next_elem(reader).await
     }
 }

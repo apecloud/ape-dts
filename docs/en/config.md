@@ -27,6 +27,7 @@ For configuration changes between releases, see [Config changelog](/docs/en/conf
 | partition_cols       | partition column for data splitting during MySQL/PostgreSQL snapshot migration; only one column per table is supported | json:[{"db":"db_1","tb":"tb_1","partition_col":"id"},{"db":"db_2","tb":"tb_2","partition_col":"id"}] | empty                                                                                                            |
 | is_direct_connection | MongoDB driver `directConnection` option                                                                               | true                                                                                                 | not set (driver default)                                                                                         |
 | is_cluster           | Redis Cluster mode for snapshot/CDC/snapshot-and-CDC                                                                   | true                                                                                                 | not set or empty (detect from the connected Redis node)                                                          |
+| rdb_split_threshold_mb | Redis snapshot DUMP size in decimal MB at which the extractor splits supported keys. Set to `0` to split every supported key | 10 | 512 |
 
 ## URL escaping
 
@@ -166,25 +167,29 @@ MSSQL does not support TLS client certificates.
 | app_name                       | connection application name, currently used by MongoDB                                                                         | APE_DTS                  | APE_DTS                                                                 |
 | is_direct_connection           | MongoDB driver `directConnection` option                                                                                       | true                     | not set (driver default)                                                |
 | is_cluster                     | Redis Cluster mode                                                                                                             | true                     | not set or empty (detect from the connected Redis node)                 |
-| method | Redis snapshot write method. Choose `restore` or `rewrite` | restore | restore |
-| force_rewrite_threshold_mb | Minimum DUMP size in MB that forces `restore` to rewrite supported keys. Set to `0` to disable automatic rewriting | 10 | 512 |
+| method | Legacy Redis snapshot write setting. `rewrite` forces all supported keys to split. `restore` uses the extractor threshold | restore | restore |
 | ttl_tolerance_ms               | expiration-time tolerance in milliseconds, only for Redis standalone snapshot checks                                           | 1000                     | 10000                                                                   |
 | mongo_require_shard_key_filter | fail fast when a MongoDB update/delete/upsert filter cannot contain the complete target shard key                              | true                     | true                                                                    |
 
 ## Redis snapshot writes
 
-`[sinker].method` applies to RDB keys in `snapshot`, `snapshot_file` and the snapshot phase of `snapshot_and_cdc`. CDC commands and RDB commands such as `SCRIPT LOAD` pass through unchanged.
+`[extractor].rdb_split_threshold_mb` applies to `snapshot`, `snapshot_file` and the snapshot phase of `snapshot_and_cdc`. The default is 512 MB (512,000,000 bytes). The DUMP size includes the type, encoded value, version and checksum.
 
-- `restore` sends one `RESTORE` per key. When `force_rewrite_threshold_mb` is positive, the extractor switches to `rewrite` for supported keys whose serialized DUMP size reaches or exceeds the threshold. The default is 512 MB (512,000,000 bytes), including the type, encoded value, version and checksum.
-- `rewrite` rebuilds supported strings, lists, sets, sorted sets, hashes and streams with Redis commands, regardless of size.
+- Below the threshold, the sinker sends one `RESTORE` per key.
+- At or above the threshold, the extractor splits supported strings, lists, sets, sorted sets, hashes and streams. The sinker rebuilds them with Redis commands.
+- To split all supported keys, set `rdb_split_threshold_mb=0`. For Redis writes, the legacy setting `[sinker].method=rewrite` forces the threshold to `0`, overriding any explicit value. Standalone checks ignore `method`. CDC commands and RDB commands such as `SCRIPT LOAD` pass through unchanged.
 
-Both methods use `RESTORE` for module values and for metadata that the target commands cannot reproduce, including hash field deadlines before Redis 7.4 and streams with deleted messages still pending. The target must accept the serialized format and have any required modules. Recreating stream consumers resets their idle times.
+Use the same Redis version on both sides or migrate to a newer version. Rewriting a key on an older target can fail after `DEL` if the target lacks a required command or option, such as `HPEXPIREAT` for hash field expiration. The sinker always uses `RESTORE` for module values and streams with metadata that commands cannot reproduce, such as deleted messages still pending. The target must accept the serialized format and have any required modules.
 
-The extractor queues one item per write command. Record-based rate limits count each command as one record. The sinker preserves the order of commands for each key and batches up to `batch_size` commands. A rewrite overwrites strings with `SET` and starts each collection with one `DEL` before writing its members. For expiring keys, the last command is `PEXPIREAT` with the original absolute timestamp in milliseconds.
+Recreating stream consumers resets their idle times. For consumers with no pending messages, Redis 6.2 and later use `XGROUP CREATECONSUMER`. On Redis 5.0 and 6.0, the sinker uses `XREADGROUP GROUP <group> <consumer> STREAMS <key> 0` to read the consumer's empty history without advancing the group. The implicitly created consumer may be missing after failover or AOF replay.
 
-When rewriting lists, sets, sorted sets and ordinary hashes, the extractor reads members and emits commands on demand. Packed or compressed nodes still require memory for the current block. With automatic rewriting under `restore`, the extractor retains both the encoded bytes and decoded members until it reaches the threshold. Once it can rewrite the key, it releases the encoded bytes and emits commands for the buffered members before reading more. Streams and hashes that may require `RESTORE` because of field expiration still require a full parse. The queue's byte limit excludes each shard's parser buffers.
+Each snapshot write command corresponds to one queue item and counts as one record for rate limiting. Each split key also ends with a metadata item that the sinker ignores. For collection rewrites, the extractor queues a deletion followed by the member data. The sinker builds commands for the target Redis version, preserves their order for each key and batches up to `batch_size` commands. String rewrites use a single `SET`. For expiring keys, the last command is `PEXPIREAT` with the original absolute timestamp in milliseconds.
+
+When rewriting lists, sets, sorted sets and hashes, the extractor reads and queues members on demand. Packed or compressed nodes still require memory for the current block. The extractor retains both the encoded bytes and decoded members until it reaches the threshold. Once it can rewrite the key, it releases the encoded bytes and queues the buffered members before reading more. Unsplit keys carry both the encoded bytes and the decoded object. The extractor still parses an entire stream before deciding whether to rewrite it. The queue's byte limit excludes each shard's parser buffers.
 
 Readers can see partial values during a rewrite. If a later member fails to parse, the task reports the error and earlier commands may already have taken effect. A parsing failure or interruption can leave a partial key without a TTL. Replaying the snapshot rebuilds the key from scratch. If the source key disappears before the next snapshot, the partial key can remain on the target.
+
+Standalone Redis snapshot checks use `[extractor].rdb_split_threshold_mb` (default 512 MB). Unsplit keys retain full content checks. For split keys, the checker compares only existence, type, key TTL and logical length. Length means decoded bytes for strings, fields for hashes, members for collections and live messages for streams. Setting the threshold to `0` limits content checks to length for every splittable key. Equal lengths can hide different contents, ordering, scores or stream IDs. Checking hash field expiration remains unsupported.
 
 ## Redis target cluster mode
 

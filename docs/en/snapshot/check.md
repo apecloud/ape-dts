@@ -25,6 +25,7 @@ Data check is documented in three flows:
 - Standalone snapshot checker targets support MySQL, PostgreSQL, MSSQL, MongoDB, and Redis.
 - Redis checks support retries and `sample_percent`. They reject `output_full_row` and `output_revise_sql`.
   Source module entries are skipped with a warning and counted in `summary.log.skip_count`; other supported types continue to be checked.
+- Standalone Redis snapshot checks use `[extractor].rdb_split_threshold_mb` (default 512 MB). Unsplit keys retain full content checks. For split keys, the checker compares only existence, type, key TTL and logical length. Length means decoded bytes for strings, fields for hashes, members for collections and live messages for streams. Setting the threshold to `0` limits content checks to length for every splittable key. Equal lengths can hide different contents, ordering, scores or stream IDs. Checking hash field expiration remains unsupported.
 - Use `parallel_type=rdb_merge` for MySQL/PostgreSQL checker targets, `parallel_type=mongo`
   for MongoDB checker targets and `parallel_type=redis` for Redis checker targets.
 - This flow is data-only. It does not run structure check automatically; run standalone structure

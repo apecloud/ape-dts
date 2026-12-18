@@ -1,7 +1,11 @@
 use std::collections::HashMap;
 
 use dt_common::{
-    config::{config_enums::ParallelType, task_config::TaskConfig},
+    config::{
+        config_enums::{ParallelType, SinkType},
+        sinker_config::SinkerConfig,
+        task_config::TaskConfig,
+    },
     error::{DtError, DtOptionExt},
     meta::redis::command::key_parser::KeyParser,
     monitor::task_monitor_handle::TaskMonitorHandle,
@@ -15,7 +19,7 @@ use dt_parallelizer::{
     table_parallelizer::TableParallelizer, Merger, Parallelizer,
 };
 
-use super::task_util::TaskUtil;
+use super::{extractor_util::ExtractorUtil, task_util::TaskUtil};
 
 pub struct ParallelizerUtil {}
 
@@ -25,13 +29,7 @@ impl ParallelizerUtil {
         monitor: TaskMonitorHandle,
     ) -> anyhow::Result<Box<dyn Parallelizer + Send + Sync>> {
         let parallel_size = config.parallelizer.parallel_size();
-        let parallel_type = match config.parallelizer.parallel_type() {
-            // All commands rebuilding a key must go to the same sinker in order.
-            ParallelType::Snapshot if config.redis_snapshot_write().is_some() => {
-                ParallelType::Redis
-            }
-            other => other,
-        };
+        let parallel_type = Self::parallel_type(config);
         let sink_rate = (!matches!(parallel_type, ParallelType::RdbPartition))
             .then_some(&config.sinker_basic.rate_limiter);
         let base_parallelizer = BaseParallelizer::new(monitor, sink_rate);
@@ -95,6 +93,20 @@ impl ParallelizerUtil {
             }
         };
         Ok(parallelizer)
+    }
+
+    fn parallel_type(config: &TaskConfig) -> ParallelType {
+        match config.parallelizer.parallel_type() {
+            // All commands rebuilding a key must go to the same sinker in order.
+            ParallelType::Snapshot
+                if matches!(config.sinker_basic.sink_type, SinkType::Write)
+                    && matches!(config.sinker, SinkerConfig::Redis { .. })
+                    && ExtractorUtil::is_redis_snapshot(&config.extractor) =>
+            {
+                ParallelType::Redis
+            }
+            other => other,
+        }
     }
 
     async fn create_rdb_merger(

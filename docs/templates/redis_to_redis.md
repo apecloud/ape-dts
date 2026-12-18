@@ -34,6 +34,7 @@ Example:
 [extractor]
 db_type=redis
 extract_type=snapshot_and_cdc
+rdb_split_threshold_mb=512
 url=redis://:123456@redis-source.example.com:6380
 ssl_mode=verify_ca
 ssl_ca_path=/etc/ssl/certs/redis-ca.pem
@@ -51,6 +52,7 @@ ssl_ca_path=/etc/ssl/certs/redis-ca.pem
 [extractor]
 db_type=redis
 extract_type=snapshot
+rdb_split_threshold_mb=512
 repl_port=10008
 url=redis://:123456@127.0.0.1:6380
 
@@ -83,22 +85,16 @@ log_dir=./logs
 | Config | Description | Example | Default |
 | :-------- | :-------- | :-------- | :-------- |
 | repl_port | ape_dts uses PSYNC to pull Redis data, repl_port is used in "replconf listening-port [port]" command | 10008 | 10008 |
+| rdb_split_threshold_mb | Redis snapshot DUMP size in decimal MB at which the extractor splits supported keys. Set to `0` to split every supported key | 10 | 512 |
 
-With the following settings in `[sinker]`, the sinker rebuilds supported snapshot keys whose DUMP size is at least 512 MB (512,000,000 bytes). Smaller keys use `RESTORE`.
-
-```ini
-method=restore
-force_rewrite_threshold_mb=512
-batch_size=200
-```
-
-The default threshold is 512 MB. Set `force_rewrite_threshold_mb=0` to always use `RESTORE` with `method=restore`. Use `method=rewrite` to rebuild all supported keys regardless of size. See [Redis snapshot writes](/docs/en/config.md#redis-snapshot-writes) for replay behavior and limitations.
+The extractor splits supported keys when their DUMP size reaches 512 MB (512,000,000 bytes). Smaller keys use `RESTORE`. To split all supported keys, set `rdb_split_threshold_mb=0` in `[extractor]`. For writes, the legacy setting `[sinker].method=rewrite` overrides the threshold with `0`. Standalone checks ignore `method` and compare split values by length only. See [Redis snapshot writes](/docs/en/config.md#redis-snapshot-writes) for replay behavior and limitations.
 
 # Snapshot + CDC
 ```
 [extractor]
 db_type=redis
 extract_type=snapshot_and_cdc
+rdb_split_threshold_mb=512
 repl_port=10008
 url=redis://:123456@127.0.0.1:6380
 
@@ -109,7 +105,6 @@ exclude=1,2
 [sinker]
 db_type=redis
 sink_type=write
-method=restore
 url=redis://:123456@127.0.0.1:6390
 batch_size=200
 
@@ -145,7 +140,6 @@ exclude=1,2
 [sinker]
 db_type=redis
 sink_type=write
-method=restore
 url=redis://:123456@127.0.0.1:6390
 batch_size=200
 

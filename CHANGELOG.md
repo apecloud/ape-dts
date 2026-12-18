@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Redis
 
-- support Redis snapshot rewrites with `method=rewrite`. The extractor streams members of lists, sets, sorted sets and ordinary hashes during rewrites. It queues each write command separately and the sinker batches commands in order. The default `method=restore` now rewrites supported keys when their DUMP size reaches `force_rewrite_threshold_mb` (512 MB by default). Set the threshold to `0` to keep using `RESTORE` for every key.
+- split supported Redis snapshot keys when their DUMP size reaches `[extractor].rdb_split_threshold_mb` (default 512 MB). To split all supported keys, set the threshold to `0`. For writes, the legacy setting `[sinker].method=rewrite` forces the threshold to `0`. Standalone snapshot checks compare split values by logical length and may miss equal-length differences.
 
 #### SQL Server
 

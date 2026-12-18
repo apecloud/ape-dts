@@ -27,6 +27,7 @@
 | partition_cols       | MySQL/PostgreSQL 全量同步的数据切分列，每张表只支持一列                                                | json:[{"db":"db_1","tb":"tb_1","partition_col":"id"},{"db":"db_2","tb":"tb_2","partition_col":"id"}] | 空                                                                                     |
 | is_direct_connection | MongoDB driver 的 `directConnection` 选项                                                              | true                                                                                                 | 不设置（使用 driver 默认行为）                                                         |
 | is_cluster           | Redis snapshot/CDC/snapshot-and-CDC 是否使用集群模式                                                   | true                                                                                                 | 不设置或空（根据实际连接的 Redis 节点自动判断）                                        |
+| rdb_split_threshold_mb | Redis 快照拆分阈值（十进制 MB）。DUMP 大小达到阈值时拆分支持的 key，设为 `0` 时拆分所有支持的 key | 10 | 512 |
 
 ## url 转义
 
@@ -158,25 +159,29 @@ snapshot-and-CDC，包括集群只加密场景；MongoDB TLS 测试覆盖 `requi
 | app_name                       | 连接应用名，当前用于 MongoDB                                                                                      | APE_DTS                  | APE_DTS                                                     |
 | is_direct_connection           | MongoDB driver 的 `directConnection` 选项                                                                         | true                     | 不设置（使用 driver 默认行为）                              |
 | is_cluster                     | Redis 是否使用集群模式                                                                                            | true                     | 不设置或空（根据实际连接的 Redis 节点自动判断）             |
-| method | Redis 快照写入方式，可选 `restore`、`rewrite` | restore | restore |
-| force_rewrite_threshold_mb | 仅在 `restore` 下生效。DUMP 大小达到该阈值时强制改写支持的 key，单位为 MB。设为 `0` 时关闭自动改写 | 10 | 512 |
+| method | Redis 快照写入兼容配置。`rewrite` 强制拆分所有支持的 key，`restore` 沿用抽取端阈值 | restore | restore |
 | ttl_tolerance_ms               | 仅用于 Redis 独立 snapshot check：到期时间比较允许的误差（毫秒）                                                  | 1000                     | 10000                                                       |
 | mongo_require_shard_key_filter | MongoDB update/delete/upsert filter 缺少完整目标 shard key 时是否提前失败                                         | true                     | true                                                        |
 
 ## Redis 快照写入
 
-`[sinker].method` 作用于 `snapshot`、`snapshot_file` 和 `snapshot_and_cdc` 快照阶段的 RDB 键值。CDC 命令和 RDB 中的 `SCRIPT LOAD` 等命令原样写入。
+`[extractor].rdb_split_threshold_mb` 适用于 `snapshot`、`snapshot_file` 和 `snapshot_and_cdc` 的快照阶段。阈值默认为 512 MB（512,000,000 字节）。DUMP 大小包含类型、编码后的值、版本和校验和。
 
-- `restore` 对每个 key 使用一条 `RESTORE`。当 `force_rewrite_threshold_mb` 大于 `0` 时，DUMP 大小达到或超过阈值且支持改写的 key 会改用 `rewrite`。阈值默认为 512 MB（512,000,000 字节），DUMP 大小包含类型、编码后的值、版本和校验和。
-- `rewrite` 使用 Redis 命令重建支持的 String、List、Set、ZSet、Hash 和 Stream，忽略大小阈值。
+- 小于阈值的 key 使用一条 `RESTORE` 写入。
+- 达到或超过阈值时，抽取端拆分支持的 String、List、Set、ZSet、Hash 和 Stream，写入端使用 Redis 命令重建。
+- 设置 `rdb_split_threshold_mb=0` 可拆分所有支持的 key。为兼容旧配置，Redis 写入任务设置 `[sinker].method=rewrite` 时，实际拆分阈值固定为 `0`，即使已显式配置其他阈值。独立校验不受 `method` 影响。CDC 命令和 RDB 中的 `SCRIPT LOAD` 原样写入。
 
-两种写入方式遇到 Module 或目标端命令无法还原的元数据时都会使用 `RESTORE`，例如目标 Redis 低于 7.4 时带字段过期时间的 Hash，以及仍有已删除消息待确认的 Stream。目标端需要支持相应的序列化格式并安装所需模块。重建 Stream 消费者会重置其空闲时间。
+请使用相同版本的 Redis，或迁移到更高版本。向低版本迁移时，如果目标端缺少改写所需的命令或参数，例如设置 Hash 字段过期时间的 `HPEXPIREAT`，任务可能在执行 `DEL` 后失败。Module 和包含命令无法还原的元数据（例如已删除但仍待确认的消息）的 Stream 始终使用 `RESTORE`。目标端需要支持相应的序列化格式并安装所需模块。
 
-抽取端将每条写入命令单独放入队列，按记录数限流时每条命令计为一条记录。写入端按顺序执行同一 key 的命令，每批最多写入 `batch_size` 条。改写时，字符串用一条 `SET` 覆盖，集合先执行一次 `DEL` 再逐个写入成员。有过期时间的 key 最后用 `PEXPIREAT` 设置源端的绝对毫秒时间戳。
+重建 Stream 消费者会重置其空闲时间。对于没有待确认消息的消费者，写入端在 Redis 6.2 及以上使用 `XGROUP CREATECONSUMER`。在 Redis 5.0 和 6.0 上，写入端使用 `XREADGROUP GROUP <group> <consumer> STREAMS <key> 0` 读取消费者的空历史记录，不推进消费组进度。主从切换或 AOF 重放后，隐式创建的消费者可能丢失。
 
-改写 List、Set、ZSet 和普通 Hash 时，抽取端按需读取成员并生成命令。打包或压缩的节点仍需在内存中容纳当前数据块。使用 `restore` 自动改写时，抽取端在达到阈值前同时保留原始编码和已解析的成员。确定改写后释放原始编码，先输出已解析的成员，再继续读取。Stream 和可能需要根据字段过期时间回退到 `RESTORE` 的 Hash 仍需完整解析。队列的字节限制不包含各分片的解析缓冲区。
+每条快照写入命令对应一条队列记录，按记录数限流时单独计数。每个拆分的 key 末尾还有一条元数据记录，写入端会跳过它。改写集合时，抽取端先将删除操作放入队列，再依次放入成员数据。写入端根据目标 Redis 版本构造写入命令，按顺序执行同一 key 的命令，每批最多写入 `batch_size` 条。改写字符串时用一条 `SET` 覆盖。有过期时间的 key 最后用 `PEXPIREAT` 设置源端的绝对毫秒时间戳。
+
+改写 List、Set、ZSet 和 Hash 时，抽取端按需读取成员并逐个入队。打包或压缩的节点仍需在内存中容纳当前数据块。抽取端在达到阈值前同时保留原始编码和已解析的成员。确定改写后释放原始编码，先输出已解析的成员，再继续读取。未拆分的 key 同时携带原始编码和解析对象。Stream 仍需完整解析后才能决定是否改写。队列的字节限制不包含各分片的解析缓冲区。
 
 重建期间可以读到部分数据。如果后续成员解析失败，任务会报错，先前发出的命令可能已经生效。解析失败或任务中断都可能留下未设置 TTL 的不完整 key。重新执行快照时会从头重建该 key。如果源 key 在下次快照前已消失，目标端可能留有残值。
+
+Redis 独立快照校验复用 `[extractor].rdb_split_threshold_mb`（默认 512 MB）。未拆分的 key 沿用完整内容校验。对于拆分的 key，仅校验是否存在、类型、key 的 TTL 和逻辑长度。String 比较解码后的字节数，Hash 比较字段数，List、Set 和 ZSet 比较成员数，Stream 比较未删除的消息数。设为 `0` 时所有可拆分的 key 都仅按长度比较内容，可能漏掉等长的内容、顺序、分数或消息 ID 差异。校验不支持 Hash 字段过期时间。
 
 ## Redis 目标端集群模式
 

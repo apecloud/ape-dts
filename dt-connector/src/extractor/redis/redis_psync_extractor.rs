@@ -31,7 +31,7 @@ use crate::{
     extractor::{
         base_extractor::{BaseExtractor, ExtractState},
         redis::{
-            rdb::{entry_rewriter::EntryRewriter, rdb_parser::RdbParser, reader::RdbReader},
+            rdb::{rdb_parser::RdbParser, reader::RdbReader},
             redis_resp_types::Value,
         },
         resumer::{recovery::Recovery, utils::ResumerUtil},
@@ -41,7 +41,7 @@ use crate::{
 
 pub struct RedisPsyncExtractor {
     pub base_extractor: BaseExtractor,
-    pub rewriter: Option<EntryRewriter>,
+    pub rdb_split_threshold_mb: u64,
     pub extract_state: ExtractState,
     pub conn: RedisClient,
     pub repl_id: String,
@@ -233,7 +233,7 @@ impl RedisPsyncExtractor {
         let rdb_length = rdb_length_str.parse::<usize>()?;
 
         let reader = RdbReader::new(stream_reader, rdb_length);
-        let mut parser = RdbParser::new(reader, self.now_db_id, self.rewriter);
+        let mut parser = RdbParser::new(reader, self.now_db_id, self.rdb_split_threshold_mb);
 
         let version = parser.load_meta().await?;
         log_info!("source redis version: {:?}", version);
@@ -642,14 +642,16 @@ impl RedisPsyncExtractor {
 mod tests {
     use std::io::Cursor;
 
+    use dt_common::meta::redis::rdb_value::RdbValue;
     use dt_common::{
-        meta::{dt_queue::DtQueue, redis::redis_write_method::RedisWriteMethod},
+        meta::dt_queue::DtQueue,
         monitor::{task_monitor::MonitorType, task_monitor_handle::TaskMonitorHandle},
         time_filter::TimeFilter,
     };
 
     use super::*;
     use crate::extractor::extractor_monitor::ExtractorMonitor;
+    use crate::sinker::redis::entry_rewriter::EntryRewriter;
 
     #[tokio::test]
     async fn snapshot_commands_enter_the_queue_individually_before_cdc() {
@@ -674,32 +676,35 @@ mod tests {
         data.extend_from_slice(&[1, 1, b'k', 2, 1, b'a', 1, b'b', 0xff]);
         let mut cursor = Cursor::new(data.as_slice());
         let reader = RdbReader::new(&mut cursor, data.len());
-        let mut parser = RdbParser::new(
-            reader,
-            0,
-            Some(EntryRewriter::new(RedisWriteMethod::Rewrite, 0, 7.0)),
-        );
-        for expected in [
-            &["DEL", "k"][..],
-            &["rpush", "k", "a"],
-            &["rpush", "k", "b"],
-            &["PEXPIREAT", "k", "4102444801000"],
+        let mut parser = RdbParser::new(reader, 0, 0);
+        for (expected, size) in [
+            (&["DEL", "k"][..], 1),
+            (&["rpush", "k", "a"], 2),
+            (&["rpush", "k", "b"], 2),
+            (&["PEXPIREAT", "k", "4102444801000"], 1 + size_of::<i64>()),
         ] {
             let entry = parser.load_entry().await.unwrap().unwrap();
             RedisPsyncExtractor::push_to_buf(&base, &mut state, &mut filter, entry, Position::None)
                 .await
                 .unwrap();
-            let size = 1 + expected.iter().map(|arg| arg.len()).sum::<usize>();
             assert_eq!(base.buffer.get_curr_size(), size as u64);
             let item = base.buffer.pop().await.unwrap();
             assert_eq!(base.buffer.get_curr_size(), 0);
             assert_eq!(item.position, Position::None);
-            let DtData::Redis { entry } = item.dt_data else {
+            let DtData::Redis { mut entry } = item.dt_data else {
                 panic!("expected Redis item")
             };
+            assert!(entry.cmd.args.is_empty());
+            assert!(matches!(
+                entry.rdb_value,
+                Some(RdbValue::Del | RdbValue::List(_) | RdbValue::ExpireAt(_))
+            ));
+            EntryRewriter::rewrite(&mut entry, 7.0).unwrap();
             assert_eq!(entry.cmd.args_to_string(), expected);
             assert_eq!(entry.data_size, size);
         }
+        let summary = parser.load_entry().await.unwrap().unwrap();
+        assert!(matches!(summary.rdb_value, Some(RdbValue::Metadata(meta)) if meta.logic_len == 2));
         assert!(parser.load_entry().await.unwrap().is_none());
         let mut entry = RedisEntry::new();
         entry.cmd = RedisCmd::from_str_args(&["RPUSH", "k", "c"]);

@@ -1,15 +1,12 @@
 use anyhow::bail;
 use dt_common::{
     error::DtError,
-    meta::redis::redis_object::{
-        HashObject, ListObject, ModuleObject, RedisObject, RedisString, SetObject, StreamObject,
-        StringObject, ZsetObject,
-    },
+    meta::redis::redis_object::{ModuleObject, RedisString, StreamObject, StringObject},
 };
 
 use super::{
-    stream_parser::StreamParser, string_parser::StringParser, ElementParser, HashParser,
-    ListParser, ModuleParser, SetParser, ZsetParser,
+    stream_parser::StreamParser, string_parser::StringParser, HashParser, ListParser, ModuleParser,
+    SetParser, ZsetParser,
 };
 use crate::extractor::redis::rdb::{rdb_types::*, reader::RdbReader};
 
@@ -65,33 +62,5 @@ impl EntryParser {
             ))),
         };
         Ok(parser)
-    }
-
-    pub(crate) async fn into_object(
-        self,
-        reader: &mut RdbReader<'_>,
-        key: &RedisString,
-    ) -> anyhow::Result<RedisObject> {
-        Ok(match self {
-            Self::List(parser) => RedisObject::List(ListObject {
-                key: key.clone(),
-                elements: parser.collect(reader).await?,
-            }),
-            Self::Set(parser) => RedisObject::Set(SetObject {
-                key: key.clone(),
-                elements: parser.collect(reader).await?,
-            }),
-            Self::Zset(parser) => RedisObject::Zset(ZsetObject {
-                key: key.clone(),
-                elements: parser.collect(reader).await?,
-            }),
-            Self::Hash(parser) => RedisObject::Hash(HashObject {
-                key: key.clone(),
-                value: parser.collect(reader).await?,
-            }),
-            Self::String(value) => RedisObject::String(value),
-            Self::Stream(value) => RedisObject::Stream(value),
-            Self::Module(value) => RedisObject::Module(value),
-        })
     }
 }

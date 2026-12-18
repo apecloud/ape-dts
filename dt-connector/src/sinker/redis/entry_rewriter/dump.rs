@@ -1,5 +1,4 @@
-// Type byte, version and checksum.
-pub(super) const DUMP_OVERHEAD: usize = 1 + 2 + 8;
+use dt_common::meta::redis::rdb_value::DUMP_OVERHEAD;
 
 pub(super) fn create_value_dump(type_byte: u8, mut buf: Vec<u8>) -> Vec<u8> {
     buf.reserve_exact(DUMP_OVERHEAD);
