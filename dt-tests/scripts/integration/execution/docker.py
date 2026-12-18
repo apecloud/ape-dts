@@ -7,9 +7,10 @@ import subprocess
 import sys
 import time
 
-from . import console
-from .config import load_mapping
-from .paths import FIXTURES
+from integration.config.catalog import load_mapping
+from integration.execution.process import stream_command
+from integration.paths import FIXTURES
+from integration.reporting import console
 
 RETRIES = 3
 
@@ -38,9 +39,10 @@ def pending_services(services, containers):
             if not name.endswith("-init") or container["ExitCode"] != 0:
                 raise ReadinessError(f"{name} exited with code {container['ExitCode']}")
             pending.discard(name)
-        elif state == "running" and not name.endswith("-init"):
-            if "healthcheck" not in services[name] or container.get("Health") == "healthy":
-                pending.discard(name)
+        elif state == "running" and not name.endswith("-init") and (
+            "healthcheck" not in services[name] or container.get("Health") == "healthy"
+        ):
+            pending.discard(name)
     return pending
 
 
@@ -97,19 +99,7 @@ def manage(action, path, timeout, log_tail=200):
         return wait_ready(compose, services, timeout)
     if action == "logs":
         args = [*command, "logs", "--no-color", "--tail", str(log_tail)]
-        with (logs / "docker.log").open("w", encoding="utf-8", buffering=1) as log:
-            with subprocess.Popen(args, cwd=path.parent, env=env, text=True, errors="replace",
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
-                try:
-                    for line in process.stdout:
-                        log.write(console.ANSI.sub("", line))
-                        print(line, end="", flush=True)
-                    if process.wait():
-                        raise subprocess.CalledProcessError(process.returncode, args)
-                finally:
-                    if process.poll() is None:
-                        process.terminate()
-        return
+        return stream_command(args, path.parent, env, logs / "docker.log")
 
     args = ("up", "-d", "--quiet-pull") if action == "up" else ("down", "-v")
     log = logs / "compose.log"

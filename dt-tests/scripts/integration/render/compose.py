@@ -10,10 +10,14 @@ from pathlib import Path
 import yaml
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, TemplateError
 
-from .cluster_config import cluster_accounts, cluster_ports, normalize_cluster
-from .config import UniqueLoader
-from .paths import DT_TESTS, SCRIPTS
-from .topology import resolve_suite
+from integration.config import ConfigError
+from integration.config.catalog import UniqueLoader
+from integration.config.cluster import (
+    cluster_accounts,
+    cluster_ports,
+    normalize_cluster,
+)
+from integration.paths import DT_TESTS, SCRIPTS
 
 TEMPLATES = Environment(
     loader=FileSystemLoader(SCRIPTS / "templates"),
@@ -35,14 +39,14 @@ TEMPLATES.filters["compose"] = compose_string
 def resolve_image(name, engine, version, tls, images):
     # Older image catalogs had separate mysql-tls and postgres-tls families.
     if not isinstance(engine, str):
-        raise ValueError(f"{name}: expected an engine name")
+        raise ConfigError(f"{name}: expected an engine name")
     family = images.get(f"{engine}-tls", images.get(engine)) if tls else images.get(engine)
     image = family.get(version) if isinstance(family, dict) else None
     mode = "tls" if tls else "default"
     if isinstance(image, dict):
         image = image.get(mode)
     if not isinstance(image, str) or not image:
-        raise ValueError(f"{name}: no image for {engine} version {version!r} ({mode})")
+        raise ConfigError(f"{name}: no image for {engine} version {version!r} ({mode})")
     return image
 
 
@@ -60,21 +64,17 @@ def render_cluster(name, version, spec, images):
         )
         services = yaml.load(fragment, Loader=UniqueLoader)
     except yaml.YAMLError as exc:
-        raise ValueError(f"{name}: invalid rendered YAML") from exc
+        raise ConfigError(f"{name}: invalid rendered YAML") from exc
     except (TemplateError, TypeError) as exc:
-        raise ValueError(f"{name}: {exc}") from exc
+        raise ConfigError(f"{name}: {exc}") from exc
     published = [
         int(port.split(":")[0])
         for service in services.values()
         for port in service.get("ports", [])
     ]
     if sorted(published) != sorted(numbers):
-        raise ValueError(f"{name}: configured ports do not match the published ports")
+        raise ConfigError(f"{name}: configured ports do not match the published ports")
     return services
-
-
-def render_suite(suite, topologies, images, *, parallel=False):
-    return render_services(resolve_suite(suite, topologies).clusters, images, parallel=parallel)
 
 
 def render_services(clusters, images, *, parallel=False):
@@ -83,23 +83,23 @@ def render_services(clusters, images, *, parallel=False):
     for name, (version, cluster) in clusters.items():
         if cluster["template"] == "minio-init":
             if "accounts" in cluster:
-                raise ValueError(f"{name}: configure accounts on the MinIO server")
+                raise ConfigError(f"{name}: configure accounts on the MinIO server")
             server = cluster.get("server")
             if server not in clusters:
-                raise ValueError(f"{name}: missing dependency {server}")
+                raise ConfigError(f"{name}: missing dependency {server}")
             server_spec = clusters[server].spec
             if "accounts" in server_spec:
                 cluster = dict(cluster, accounts=server_spec["accounts"])
         group = render_cluster(name, version, cluster, images)
         for service, spec in group.items():
             if service in services:
-                raise ValueError(f"duplicate service {service}")
+                raise ConfigError(f"duplicate service {service}")
             for port in spec.get("ports", []):
                 host = int(port.split(":")[0])
                 if not 1 <= host <= 65535:
-                    raise ValueError(f"{service}: invalid host port {host}")
+                    raise ConfigError(f"{service}: invalid host port {host}")
                 if host in ports:
-                    raise ValueError(f"port {host} shared by {ports[host]} and {service}")
+                    raise ConfigError(f"port {host} shared by {ports[host]} and {service}")
                 ports[host] = service
             if parallel:
                 # Compose scopes generated container names to this suite's unique project.
@@ -108,7 +108,7 @@ def render_services(clusters, images, *, parallel=False):
     for name, spec in services.items():
         for dependency in spec.get("depends_on", []):
             if dependency not in services:
-                raise ValueError(f"{name}: missing dependency {dependency}")
+                raise ConfigError(f"{name}: missing dependency {dependency}")
     return services
 
 

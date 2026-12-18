@@ -7,9 +7,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from integration import console, paths, suite_log
-from integration.suites import Suite
-from integration.summary import Result
+from integration import paths
+from integration.config.suites import Suite
+from integration.reporting import console, suite_log
+from integration.reporting.summary import Result
 
 
 class SuiteLogTests(unittest.TestCase):
@@ -39,14 +40,16 @@ class SuiteLogTests(unittest.TestCase):
 
     @patch.dict(os.environ, {"GITHUB_ACTIONS": "true"})
     def test_ci_replays_after_completion_and_protects_workflow_commands(self):
-        with patch("sys.stdout", new_callable=io.StringIO) as out:
-            with suite_log.record(self.directory, self.entry, self.result):
-                print("case one")
-                print("::warning::test output", file=sys.stderr)
-                self.assertIn("Running suite", out.getvalue())
-                self.assertNotIn("case one", out.getvalue())
-                self.assertIn("case one", self.log.read_text())
-                self.result.status = "passed"
+        with (
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+            suite_log.record(self.directory, self.entry, self.result),
+        ):
+            print("case one")
+            print("::warning::test output", file=sys.stderr)
+            self.assertIn("Running suite", out.getvalue())
+            self.assertNotIn("case one", out.getvalue())
+            self.assertIn("case one", self.log.read_text())
+            self.result.status = "passed"
         output = out.getvalue()
         self.assertEqual(output.count("case one"), 1)
         self.assertRegex(output, r"::group::✅ Redis 7\.0 \(\d+\.\ds\)")

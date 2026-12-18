@@ -9,7 +9,8 @@ from threading import Event, Thread
 
 import psutil
 
-from . import console, paths
+from integration import paths
+from integration.reporting import console
 
 INTERVAL = 5
 METRICS = ("cpu_percent", "memory_percent", "swap_percent", "disk_percent")
@@ -69,7 +70,7 @@ class ResourceMonitor:
     def _collect(self):
         try:
             self.report = self._measure()
-        except Exception:
+        except (OSError, psutil.Error, RuntimeError, ArithmeticError, ValueError):
             # Monitoring is best-effort. Report unavailability outside the suite log.
             self.report = None
 

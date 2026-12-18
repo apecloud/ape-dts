@@ -31,3 +31,10 @@ def compose_path(run, runner, name):
     if path.resolve() != path:
         raise ValueError(f"run path cannot contain symlinks: {path}")
     return path
+
+
+def saved_compose_path(run, runner, name):
+    path = compose_path(run, runner, name)
+    if not path.is_file():
+        raise ValueError(f"missing saved environment: {path}")
+    return path

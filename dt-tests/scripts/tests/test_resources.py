@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from integration import resources, summary
+from integration.reporting import resources, summary
 
 
 class ResourceTests(unittest.TestCase):

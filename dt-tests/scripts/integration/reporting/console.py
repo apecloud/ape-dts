@@ -7,7 +7,6 @@ from contextlib import contextmanager
 from uuid import uuid4
 
 CYAN, GREEN, YELLOW, RED = 36, 32, 33, 31
-ICONS = {"PASS": "✅", "FAIL": "❌", "TIMEOUT": "⏱️", "SLOW": "🐢", "Summary": "📊"}
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -50,15 +49,5 @@ def replay(lines):
             print(line, end="")
 
 
-def nextest_line(line, log):
-    plain = ANSI.sub("", line)
-    log.write(plain)
-    # Keep nextest's timing, progress, native colors and failure diagnostics intact.
-    label, _, rest = plain.lstrip().partition(" ")
-    if label in ICONS and rest.lstrip().startswith("["):
-        # With color enabled, nextest can put the padding inside an ANSI span.
-        if plain.startswith(" "):
-            line = re.sub(" +", "", line, count=1)
-        line = f"{ICONS[label]} {line}"
-    print(line, end="", flush=True)
-    return plain
+def with_description(text, detail):
+    return f"{text} — {detail}" if detail else text

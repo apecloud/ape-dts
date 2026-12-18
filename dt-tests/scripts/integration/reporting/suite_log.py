@@ -6,8 +6,8 @@ import time
 from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from threading import Event, Lock, Thread, local
 
-from . import console, paths
-from .suites import with_description
+from integration import paths
+from integration.reporting import console
 
 PROGRESS_SECONDS = 30
 OUTPUT_LOCK = Lock()
@@ -109,7 +109,7 @@ def record(directory, entry, result):
             heartbeat = progress(entry.name, start) if buffered else nullcontext()
             with heartbeat, capture(stdout, stderr):
                 path = f"🧪 runs/{directory.relative_to(paths.RUNS)}"
-                console.status(with_description(path, entry.config.get("description")))
+                console.status(console.with_description(path, entry.config.get("description")))
                 try:
                     yield
                 except (Exception, KeyboardInterrupt) as exc:
@@ -123,7 +123,7 @@ def record(directory, entry, result):
         if buffered and result.duration_seconds is not None:
             icon = "✅" if result.status == "passed" else "❌"
             label = f"{icon} {title} ({result.duration_seconds:.1f}s)"
-            group = console.github_group(with_description(label, result.reason)) if ci else nullcontext()
+            group = console.github_group(console.with_description(label, result.reason)) if ci else nullcontext()
             with OUTPUT_LOCK, group, log.open(encoding="utf-8") as lines:
                 if not ci:
                     console.status(label)

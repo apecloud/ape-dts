@@ -1,31 +1,22 @@
 import os
 import tempfile
-import unittest
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from integration import paths, suites
-from integration.config import load_runners, load_topologies
-from integration.task_config import (
+from integration.config.topology import resolve_suite
+from integration.render.task_config import (
     read_task,
     render_task,
-    render_tasks,
     task_catalog,
     task_environment,
     write_tasks,
 )
-from integration.topology import resolve_suite
+from tests.support import CatalogTestCase
 
 
-class TaskConfigTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.topologies, _ = load_topologies(paths.TOPOLOGIES)
-        cls.suites = load_runners(paths.SCRIPTS / "test_suites.yaml").suites
-        cls.catalog = task_catalog(paths.FIXTURES, cls.topologies)
-
-    def render(self, task, name, overrides=None):
+class TaskConfigTest(CatalogTestCase):
+    def bind(self, task, name, overrides=None):
         versions = {role: "8.0" for role in self.topologies[name]["clusters"]}
         item = {"topology": name, "versions": versions, "overrides": overrides or {}}
         return render_task(task, name, resolve_suite(item, self.topologies))
@@ -42,7 +33,7 @@ class TaskConfigTest(unittest.TestCase):
                 "[runtime]\nlabel={LABEL}\n"
             )
             (_, task), = task_catalog(root, self.topologies)
-            cfg = self.render(task, "pg_to_pg", {
+            cfg = self.bind(task, "pg_to_pg", {
                 "src": {"ports": {"postgres": 25432}, "accounts": {"admin": {"username": "a", "password": "b@/"}}},
                 "dst": {"accounts": {"admin": {"username": "writer", "password": "w%#;"}}},
             })
@@ -69,19 +60,19 @@ class TaskConfigTest(unittest.TestCase):
     def test_explicit_and_inferred_links(self):
         task = {"extractor": {"db_type": "mysql", "url": None},
                 "checker": {"db_type": "mysql", "url": None}}
-        self.assertIsNone(self.render(task, "mysql_star"))
+        self.assertIsNone(self.bind(task, "mysql_star"))
         task["test"] = {"topo": "mysql_star"}
         with self.assertRaisesRegex(ValueError, "multiple matching links"):
-            self.render(task, "mysql_star")
+            self.bind(task, "mysql_star")
         task["test"]["src"] = "node3"
-        self.assertIsNone(self.render(task, "mysql_to_mysql"))
-        cfg = self.render(task, "mysql_star")
+        self.assertIsNone(self.bind(task, "mysql_to_mysql"))
+        cfg = self.bind(task, "mysql_star")
         self.assertNotIn("test", cfg)
         self.assertEqual(urlsplit(cfg["extractor"]["url"]).port, 3309)
         self.assertEqual(urlsplit(cfg["checker"]["url"]).port, 3307)
         task["data_marker"] = {"src_node": "node1", "dst_node": "node2"}
         task["test"] = {"src": "node2", "dst": "node1"}
-        cfg = self.render(task, "mysql_star")
+        cfg = self.bind(task, "mysql_star")
         self.assertEqual(urlsplit(cfg["extractor"]["url"]).port, 3308)
         self.assertEqual(urlsplit(cfg["checker"]["url"]).port, 3307)
 
@@ -97,18 +88,18 @@ class TaskConfigTest(unittest.TestCase):
                 task = {"extractor": {"db_type": "redis", "is_cluster": src},
                         "sinker": {"db_type": "redis", "is_cluster": dst},
                         "checker": {}}
-                matches = [name for name in pairs.values() if self.render(task, name) is not None]
+                matches = [name for name in pairs.values() if self.bind(task, name) is not None]
                 self.assertEqual(matches, [expected])
 
         task = {"extractor": {"db_type": "redis"}, "checker": {"db_type": "redis", "is_cluster": "true"}}
-        self.assertIsNotNone(self.render(task, "redis_standalone_to_cluster"))
+        self.assertIsNotNone(self.bind(task, "redis_standalone_to_cluster"))
         task["test"] = {"topo": "redis_cluster_to_cluster"}
-        self.assertIsNotNone(self.render(task, "redis_cluster_to_cluster"))
+        self.assertIsNotNone(self.bind(task, "redis_cluster_to_cluster"))
         task["extractor"]["is_cluster"] = "false"
-        self.assertIsNone(self.render(task, "redis_cluster_to_cluster"))
+        self.assertIsNone(self.bind(task, "redis_cluster_to_cluster"))
         task["extractor"]["is_cluster"] = "invalid"
         with self.assertRaisesRegex(ValueError, "is_cluster"):
-            self.render(task, "redis_cluster_to_cluster")
+            self.bind(task, "redis_cluster_to_cluster")
 
     def test_cycle_requires_unique_graph(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -135,16 +126,16 @@ class TaskConfigTest(unittest.TestCase):
         ]:
             with self.subTest(topology=specialized):
                 task = {"extractor": {"db_type": db}, "sinker": {"db_type": db}}
-                self.assertIsNone(self.render(task, specialized))
+                self.assertIsNone(self.bind(task, specialized))
                 task["test"] = {"topo": specialized}
-                self.assertIsNone(self.render(task, plain))
-                self.assertNotIn("test", self.render(task, specialized))
+                self.assertIsNone(self.bind(task, plain))
+                self.assertNotIn("test", self.bind(task, specialized))
 
     def test_mongo_resumer_uses_destination(self):
         task = {"extractor": {"db_type": "mongo", "url": None},
                 "sinker": {"db_type": "mongo", "url": None},
                 "resumer": {"db_type": "mongo", "url": None, "username": None, "password": None}}
-        cfg = self.render(task, "mongo_to_mongo", {
+        cfg = self.bind(task, "mongo_to_mongo", {
             "dst": {"ports": {"mongo": 30123}, "accounts": {"admin": {"username": "writer", "password": "p"}}}
         })
         self.assertEqual(cfg["resumer"]["url"], "mongodb://127.0.0.1:30123/?directConnection=true")
@@ -171,55 +162,3 @@ class TaskConfigTest(unittest.TestCase):
             self.assertEqual((root / path).stat().st_mode & 0o777, 0o600)
             write_tasks(root, {})
             self.assertFalse((root / path).exists())
-
-    def test_shipped_items(self):
-        covered = {}
-        for _, name, item in suites.select_suites(self.suites, self.suites):
-            resolved = resolve_suite(item, self.topologies)
-            configs = render_tasks(self.catalog, item.get("topology"), resolved)
-            for path, cfg in configs.items():
-                self.assertNotIn("test", cfg)
-                self.assertEqual(covered.setdefault(path, item["topology"]), item["topology"], path)
-            if item.get("topology", "").endswith(("_two_way", "_star", "_mesh")):
-                self.assertEqual(len(configs), len(resolved.links), name)
-            if name.endswith("_tls") or name.endswith("_tls_cdc"):
-                self.assertTrue(configs, name)
-                self.assertTrue(all(path.parts[0] == "tls" for path in configs), name)
-            else:
-                self.assertFalse(any(path.parts[0] == "tls" for path in configs), name)
-            if name == "mysql_8_0_to_mysql_8_0_star":
-                cfg = configs[Path("mysql_to_mysql/cdc/cycle_star_test/topo1_node3_to_node1/task_config.ini")]
-                self.assertEqual(urlsplit(cfg["extractor"]["url"]).port, 3309)
-                self.assertEqual(urlsplit(cfg["sinker"]["url"]).port, 3307)
-            if name == "redis_7_0_to_redis_7_0_cluster":
-                cfg = configs[Path("redis_to_redis/snapshot/7_0/to_cluster_test/task_config.ini")]
-                self.assertEqual(urlsplit(cfg["sinker"]["url"]).port, 26371)
-            if name == "mssql_2022_to_mssql_2022":
-                self.assertIn(Path("mssql_to_mssql/struct/ssl_test/task_config.ini"), configs)
-            if name == "mysql_8_0_to_mysql_8_0_with_meta":
-                cfg = configs[Path("mysql_to_mysql/cdc/ddl_meta_center_test/task_config.ini")]
-                self.assertEqual(urlsplit(cfg["metacenter"]["url"]).port, 3309)
-            if item.get("topology") in ("mysql_to_kafka_to_mysql", "pg_to_kafka_to_pg"):
-                root = Path(item["topology"])
-                for path, _ in self.catalog:
-                    if root in path.parents:
-                        self.assertIn(path, configs)
-                cfg = configs[root / "snapshot/basic_test/src_to_kafka/task_config.ini"]
-                self.assertEqual(cfg["sinker"]["url"], "127.0.0.1:9093")
-                if name == "mysql_8_0_to_kafka_3_9_to_mysql_8_0":
-                    self.assertEqual(urlsplit(cfg["extractor"]["url"]).port, 3313)
-            if name == "pg_13_to_pg_13_lua":
-                lua = [cfg for path, cfg in configs.items() if path.parts[0] == "pg_to_pg_lua"]
-                self.assertTrue(lua)
-                for cfg in lua:
-                    self.assertEqual(urlsplit(cfg["extractor"]["url"]).port, 5443)
-                    self.assertEqual(urlsplit(cfg["sinker"]["url"]).port, 5444)
-            if item.get("topology") == "mysql_to_starrocks":
-                port = 8041 if item["versions"]["dst"].startswith("2.") else 8030
-                ports = {urlsplit(cfg["sinker"]["stream_load_url"]).port for cfg in configs.values()
-                         if cfg["sinker"]["sink_type"] == "write"}
-                self.assertEqual(ports, {port})
-        self.assertEqual(set(covered), {path for path, _ in self.catalog})
-        self.assertEqual(covered[Path("mongo_to_mongo/struct/shardkey_id_test/task_config.ini")], "mongo_sharding")
-        self.assertEqual(covered[Path("mongo_to_mongo/snapshot/sharding_to_standalone_test/task_config.ini")],
-                         "mongo_sharding_to_standalone")

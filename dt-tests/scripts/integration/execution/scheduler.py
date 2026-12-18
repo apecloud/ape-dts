@@ -2,9 +2,10 @@
 
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
-from . import suite_log
-from .cluster_config import cluster_ports
-from .topology import resolve_suite
+from integration.config import ConfigError
+from integration.config.cluster import cluster_ports
+from integration.config.topology import resolve_suite
+from integration.reporting import suite_log
 
 
 def host_ports(entry, topologies):
@@ -18,18 +19,19 @@ def host_ports(entry, topologies):
 
 def schedule(jobs, limit, topologies, execute):
     if limit == 1 or len(jobs) == 1:
-        return [execute(*job) for job in jobs]
+        for job in jobs:
+            execute(*job)
+        return
 
     pending = []
     for entry, result in jobs:
         try:
             ports = host_ports(entry, topologies)
-        except ValueError:
+        except ConfigError:
             # Let normal suite preparation report invalid configurations.
             ports = set()
         pending.append((entry, result, ports))
 
-    outcomes = []
     running = {}
     with suite_log.parallel_output(), ThreadPoolExecutor(max_workers=limit) as pool:
         while pending or running:
@@ -47,5 +49,4 @@ def schedule(jobs, limit, topologies, execute):
             for future in finished:
                 del running[future]
                 # A fatal error stops admission. The pool waits for active suites to clean up.
-                outcomes.append(future.result())
-    return outcomes
+                future.result()

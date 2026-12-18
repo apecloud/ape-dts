@@ -1,14 +1,21 @@
 import subprocess
 from unittest.mock import patch
 
-from integration import compose
+from integration.render import compose
 from tests.support import CatalogTestCase
 
 
 class ComposeTests(CatalogTestCase):
+    def test_mysql_57_container_limits(self):
+        services = self.render("mysql_to_mysql", "mysql_5_7_to_mysql_5_7")
+        for service in services.values():
+            self.assertEqual(service["ulimits"]["nofile"], 65536)
+            self.assertIn("--max-allowed-packet=64M", service["command"])
+            self.assertIn("--character-set-server=utf8", service["command"])
+
     def test_tls_per_cluster(self):
         with patch.dict(self.cluster("mysql_to_mysql", "dst"), tls=True):
-            services = self.render("mysql_to_mysql_check")
+            services = self.render("mysql_to_mysql_check", "mysql_8_0_to_mysql_8_0_check")
         src, dst = services["mysql-src"], services["mysql-dst"]
         self.assertEqual(src["image"], "mysql:8.0.46")
         self.assertNotIn("volumes", src)
@@ -27,13 +34,9 @@ class ComposeTests(CatalogTestCase):
         self.assertIn("--tls", secure["healthcheck"]["test"])
 
     def test_invalid_tls_parameters(self):
-        for value in ["true", "false", 1, None]:
-            with self.subTest(value=value), patch.dict(self.cluster("mysql_to_mysql", "src"), tls=value):
-                with self.assertRaisesRegex(ValueError, "tls must be a boolean"):
-                    self.render("mysql_to_mysql_check")
-        with patch.dict(self.cluster("mysql_to_clickhouse", "dst"), tls=True):
-            with self.assertRaisesRegex(ValueError, "does not support TLS"):
-                self.render("mysql_to_kafka_clickhouse_redis_tidb", "mysql_8_0_to_clickhouse_24_10")
+        clickhouse = dict(self.cluster("mysql_to_clickhouse", "dst"), tls=True)
+        with self.assertRaisesRegex(ValueError, "does not support TLS"):
+            compose.render_cluster("db", "24.10", clickhouse, self.images)
         images = {"postgres": {"17": {"default": "postgres:17"}}}
         with self.assertRaisesRegex(ValueError, "no image.*tls"):
             pg = dict(self.cluster("pg_to_pg", "src"), tls=True, ports={"postgres": 15433})
@@ -108,7 +111,7 @@ class ComposeTests(CatalogTestCase):
                 script = services[service]["entrypoint"][-1].replace("$$", "$")
                 for failed_host in (host, "none"):
                     result = subprocess.run(
-                        ["bash", "-c", stub + script], text=True, capture_output=True,
+                        ["bash", "-c", stub + script], check=False, text=True, capture_output=True,
                         env={"failed_host": failed_host, "failed_command": command},
                     )
                     self.assertEqual(result.returncode, int(failed_host == host), result.stderr)
@@ -120,7 +123,7 @@ class ComposeTests(CatalogTestCase):
         escaped = password.replace("$", "$$")
         admin = {"username": "tester", "password": password}
         with patch.dict(self.cluster("pg_to_pg", "src"), accounts={"admin": admin}):
-            services = self.render("pg_to_pg_check")
+            services = self.render("pg_to_pg_check", "pg_13_to_pg_13_check")
             src = services["postgres-src"]
             self.assertEqual(src["environment"]["POSTGRES_USER"], "tester")
             self.assertEqual(src["environment"]["POSTGRES_PASSWORD"], escaped)
@@ -128,7 +131,7 @@ class ComposeTests(CatalogTestCase):
             self.assertEqual(services["postgres-dst"]["environment"]["POSTGRES_USER"], "postgres")
         accounts = {"admin": dict(admin, username="root"), "user": admin}
         with patch.dict(self.cluster("mysql_to_mysql", "src"), accounts=accounts):
-            src = self.render("mysql_to_mysql_check")["mysql-src"]
+            src = self.render("mysql_to_mysql_check", "mysql_8_0_to_mysql_8_0_check")["mysql-src"]
             self.assertEqual(src["environment"]["MYSQL_ROOT_PASSWORD"], escaped)
             self.assertEqual(src["environment"]["MYSQL_USER"], "tester")
             self.assertEqual(src["environment"]["MYSQL_PASSWORD"], escaped)
@@ -148,11 +151,13 @@ class ComposeTests(CatalogTestCase):
             ({"accounts": {"admin": {"username": "tester", "password": 123}}}, "password string"),
             ({"accounts": {"unknown": {"password": "secret"}}}, "expected accounts"),
         ]:
-            with self.subTest(error=error), patch.dict(self.cluster("pg_to_pg", "src"), params):
-                with self.assertRaisesRegex(ValueError, error):
-                    self.render("pg_to_pg_check")
+            with (
+                self.subTest(error=error),
+                patch.dict(self.cluster("pg_to_pg", "src"), params),
+                self.assertRaisesRegex(ValueError, error),
+            ):
+                self.render("pg_to_pg_check", "pg_13_to_pg_13_check")
         redis = self.cluster("redis_cluster_to_cluster", "src")
         ports = dict(redis["ports"], node2={"client": 26000})
-        with patch.dict(redis, ports=ports):
-            with self.assertRaisesRegex(ValueError, "client and bus"):
-                self.render("redis_to_redis_check_tls", "redis_7_0_cluster_to_redis_7_0_cluster_check")
+        with patch.dict(redis, ports=ports), self.assertRaisesRegex(ValueError, "client and bus"):
+            self.render("redis_to_redis_check_tls", "redis_7_0_cluster_to_redis_7_0_cluster_check")

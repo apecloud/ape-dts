@@ -7,8 +7,8 @@ import unicodedata
 from dataclasses import asdict, dataclass
 from html import escape
 
-from . import console, paths
-from .suites import with_description
+from integration import paths
+from integration.reporting import console
 
 STAGES = {"prepare": "Suite setup", "up": "Container startup", "test": "Tests", "down": "Container cleanup"}
 STATUS = {"passed": "✅ Passed", "failed": "❌ Failed", "skipped": "⏭ Skipped", "missing": "⚠️ No result"}
@@ -157,7 +157,7 @@ def log_link(directory):
     return f"[Download logs]({repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}/artifacts/{artifact_id})"
 
 
-def print_summary(run, grouped, descriptions):
+def print_summary(run, grouped, runners):
     print("## Integration tests\n")
     for runner, suites in grouped.items():
         passed = 0
@@ -179,7 +179,7 @@ def print_summary(run, grouped, descriptions):
 
         icon = "❌" if failed else "✅" if passed == len(suites) else "⚠️"
         print("<details open>")
-        title = with_description(f"{icon} <code>{runner}</code>", escape(descriptions[runner]))
+        title = console.with_description(f"{icon} <code>{runner}</code>", escape(runners[runner].description))
         print(f"<summary>{title} · {passed}/{len(suites)} passed</summary>\n")
         print_table(COLUMNS, rows, markdown=True)
         saved_resources(paths.RUNS / run / runner)

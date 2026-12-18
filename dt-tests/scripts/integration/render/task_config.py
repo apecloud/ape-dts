@@ -9,8 +9,8 @@ from pathlib import Path
 
 from dotenv.main import DotEnv, resolve_variables
 
-from . import paths
-from .endpoints import db_type, update_endpoint
+from integration import paths
+from integration.render.endpoints import db_type, update_endpoint
 
 TASK_FILES = {"task_config.ini", "struct_task_config.ini"}
 

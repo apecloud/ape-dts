@@ -11,10 +11,12 @@ images:
       default: postgis/postgis:17-3.4
       tls: postgres:17
   mssql:
+    "2019": mcr.microsoft.com/mssql/server:2019-CU32-ubuntu-20.04
     "2022": mcr.microsoft.com/mssql/server:2022-CU26-ubuntu-22.04
   mongo:
     "6.0": mongo:6.0.27
     "7.0": mongo:7.0
+    "8.0": mongo:8.0.18
   redis:
     "2.8": redis:2.8.23
     "4.0": redis:4.0

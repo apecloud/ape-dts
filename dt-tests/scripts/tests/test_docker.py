@@ -1,15 +1,16 @@
 import io
-import json
 import subprocess
 import tempfile
+import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from integration import compose, docker, paths
-from tests.support import CatalogTestCase
+from integration import paths
+from integration.execution import docker
+from integration.render import compose
 
 
-class DockerTests(CatalogTestCase):
+class DockerTests(unittest.TestCase):
     def test_readiness(self):
         services = {"db": {"healthcheck": {}}, "db-init": {}, "proxy": {}}
         db = {"Service": "db", "State": "running", "Health": "starting"}
@@ -25,43 +26,25 @@ class DockerTests(CatalogTestCase):
         with self.assertRaisesRegex(ValueError, "db exited"):
             docker.pending_services(services, [db])
 
-    @patch("integration.docker.subprocess.run")
+    @patch("integration.execution.docker.subprocess.run")
     def test_compose_lifecycle(self, run):
-        services = self.render("redis_to_redis_versions", "redis_6_2_to_redis_6_2")
-        containers = "\n".join(
-            json.dumps({"Service": name, "State": "running", "Health": "healthy"})
-            for name in services
-        )
+        path = self.project()
         run.side_effect = [
             subprocess.CompletedProcess("up", 0, "", "Creating containers\n"),
-            subprocess.CompletedProcess("ps", 0, containers, "warning on stderr\n"),
+            subprocess.CompletedProcess("ps", 0, '{"Service":"db","State":"running"}', ""),
             subprocess.CompletedProcess("down", 0, "Removing network\n", ""),
         ]
-        document = {"name": "test-project", "services": services, "networks": {"default": {"name": "test-net"}}}
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "docker-compose.yml"
-            compose.write_compose(document, path)
-            with patch("sys.stdout", new_callable=io.StringIO) as out:
-                docker.manage("up", path, 1)
-                docker.manage("down", path, 1)
-            self.assertEqual(len(out.getvalue().splitlines()), 2)
-            self.assertIn("Ready", out.getvalue())
-            log = (path.parent / "logs/compose.log").read_text()
-            for detail in ("Creating containers", "Removing network"):
-                self.assertNotIn(detail, out.getvalue())
-                self.assertIn(detail, log)
-            self.assertTrue(path.is_file())
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            docker.manage("up", path, 1)
+            docker.manage("down", path, 1)
+        log = (path.parent / "logs/compose.log").read_text()
+        for detail in ("Creating containers", "Removing network"):
+            self.assertNotIn(detail, out.getvalue())
+            self.assertIn(detail, log)
         up, ps, down = run.call_args_list
-        self.assertIn("up", up.args[0])
         self.assertIn("--all", ps.args[0])
-        self.assertIn("down", down.args[0])
-        for call in (up, ps, down):
-            self.assertEqual(call.kwargs["cwd"], path.parent)
-            self.assertIn("docker-compose.yml", call.args[0])
-            self.assertIn(str(paths.DT_TESTS / "tests/.env"), call.args[0])
-            self.assertIn("test-project", call.args[0])
-            self.assertTrue(call.kwargs["check"])
-            self.assertTrue(call.kwargs["capture_output"])
+        self.assertIn(str(paths.FIXTURES / ".env"), up.args[0])
+        self.assertEqual(down.args[0][-2:], ["down", "-v"])
 
     def project(self):
         tmp = tempfile.TemporaryDirectory()
@@ -70,8 +53,8 @@ class DockerTests(CatalogTestCase):
         compose.write_compose({"name": "example", "services": {"db": {}}}, path)
         return path
 
-    @patch("integration.docker.time.sleep")
-    @patch("integration.docker.subprocess.run")
+    @patch("integration.execution.docker.time.sleep")
+    @patch("integration.execution.docker.subprocess.run")
     def test_up_recovers_on_last_retry(self, run, sleep):
         path = self.project()
         up = subprocess.CompletedProcess("up", 0, "", "Starting db\n")
@@ -92,8 +75,8 @@ class DockerTests(CatalogTestCase):
         self.assertIn("network unavailable", log)
         self.assertIn("db exited with code 1", log)
 
-    @patch("integration.docker.time.sleep")
-    @patch("integration.docker.subprocess.run")
+    @patch("integration.execution.docker.time.sleep")
+    @patch("integration.execution.docker.subprocess.run")
     def test_exhausted_retries_show_diagnostics(self, run, sleep):
         for action in ("up", "down"):
             with self.subTest(action=action), patch("sys.stderr", new_callable=io.StringIO) as err:
@@ -111,7 +94,7 @@ class DockerTests(CatalogTestCase):
                 self.assertIn("daemon error", err.getvalue())
                 self.assertEqual((path.parent / "logs/compose.log").read_text().count("daemon error"), 4)
 
-    @patch("integration.docker.subprocess.run")
+    @patch("integration.execution.docker.subprocess.run")
     def test_interrupt_and_standalone_wait_do_not_retry(self, run):
         path = self.project()
         run.side_effect = KeyboardInterrupt

@@ -2,7 +2,7 @@
 
 from urllib.parse import quote, unquote, urlsplit
 
-from .cluster_config import cluster_accounts, cluster_ports
+from integration.config.cluster import cluster_accounts, cluster_ports
 
 PORT_KEYS = {
     "redis": "client", "redis-module": "client", "mongo-rs": "mongo",

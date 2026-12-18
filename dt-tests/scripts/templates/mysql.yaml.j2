@@ -2,6 +2,11 @@
 {% set password = admin.password | default("123456") %}
 {{ name }}:
   image: {{ image | tojson }}
+{% if version == "5.7" %}
+  # MySQL 5.7 sizes its file descriptor table from the container's nofile limit.
+  ulimits:
+    nofile: 65536
+{% endif %}
   ports:
     - "{{ ports.mysql }}:3306"
   environment:
@@ -50,6 +55,9 @@
 {% endif %}
     - --character-set-server={{ charset | default(default_charset) }}
     - --collation-server={{ collation | default(default_charset ~ "_general_ci") }}
+{% if version == "5.7" %}
+    - --max-allowed-packet=64M
+{% endif %}
 
   healthcheck:
     test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u", "root", {{ ("-p" ~ password) | compose }}]

@@ -257,7 +257,7 @@ After cleanup, expand the suite's log group to see individual test results. The 
 the description, duration, status and any failure reason. The final table stays visible below the groups.
 Local serial runs stream output directly. Parallel runs display each completed suite together.
 
-Use both `pg_to_pg` and `pg_to_pg_cdc_data` for the full PostgreSQL 13 main test set.
+Use both `pg_to_pg` and `pg_to_pg_cdc_data` for the full PostgreSQL 13 and 17 main test sets.
 
 ## Legacy
 
