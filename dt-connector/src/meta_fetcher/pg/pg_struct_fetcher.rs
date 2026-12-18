@@ -1384,19 +1384,24 @@ impl PgStructFetcher {
 
     async fn get_domain_udt_statements(&mut self) -> anyhow::Result<Vec<PgCreateUdtStatement>> {
         let mut results = Vec::new();
+        // PostgreSQL 17 records domain NOT NULL in pg_constraint but cannot deparse it.
         let sql = r#"SELECT
             format(
-                'CREATE DOMAIN "%I"."%I" AS %s%s;',
+                'CREATE DOMAIN "%I"."%I" AS %s%s%s;',
                 n.nspname,
                 t.typname,
                 pg_catalog.format_type(t.typbasetype, t.typtypmod),
-                COALESCE(' ' || pg_catalog.pg_get_constraintdef(c.oid), '')
+                CASE WHEN t.typnotnull THEN ' NOT NULL' ELSE '' END,
+                (
+                    SELECT string_agg(' ' || pg_catalog.pg_get_constraintdef(c.oid), '' ORDER BY c.oid)
+                    FROM pg_catalog.pg_constraint c
+                    WHERE c.contypid = t.oid AND c.contype = 'c'
+                )
             ) AS create_domain_sql,
             n.nspname::text,
             t.typname::text
         FROM pg_catalog.pg_type t
         JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
-        LEFT JOIN pg_catalog.pg_constraint c ON c.contypid = t.oid
         LEFT JOIN pg_catalog.pg_depend d
             ON d.classid = 'pg_type'::regclass
             AND d.objid   = t.oid

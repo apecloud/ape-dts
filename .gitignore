@@ -26,6 +26,7 @@ Session.vim
 
 ## Integration Test
 /tmp
+/dt-tests/runs/
 
 ## local env settings
 /**/.env.local

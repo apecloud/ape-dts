@@ -1,0 +1,156 @@
+{% macro tls_node() %}
+  volumes:
+    - ./docker/mongo/start-mongodb-cluster-node-tls.sh:/usr/local/bin/start-mongodb-cluster-node-tls.sh:ro
+    - ./docker/tls:/tls:ro
+  entrypoint:
+    - bash
+    - /usr/local/bin/start-mongodb-cluster-node-tls.sh
+{% endmacro %}
+
+{% macro tls_init(script) %}
+  volumes:
+    - ./docker/tls:/tls:ro
+    - ./docker/mongo/{{ script }}:/usr/local/bin/{{ script }}:ro
+  entrypoint:
+    - bash
+    - /usr/local/bin/{{ script }}
+{% endmacro %}
+
+{% macro healthcheck(port) %}
+  healthcheck:
+    test:
+      - CMD-SHELL
+{% if tls %}
+      - >-
+        mongosh "mongodb://127.0.0.1:{{ port }}/admin?tls=true&tlsInsecure=true"
+        --tlsCertificateKeyFile /tls/client/client.pem
+        --quiet --eval "quit(db.adminCommand({ ping: 1 }).ok ? 0 : 1)"
+{% else %}
+      - >-
+        mongosh "mongodb://127.0.0.1:{{ port }}/admin"
+        --quiet --eval "quit(db.adminCommand({ ping: 1 }).ok ? 0 : 1)"
+{% endif %}
+    timeout: 5s
+    retries: 10
+    start_period: 20s
+    interval: 5s
+{% endmacro %}
+
+{% for role, internal_port in [("config", 37019), ("shard", 37018)] %}
+{{ name }}-{{ role }}:
+  image: {{ image | tojson }}
+  container_name: {{ name }}-{{ role }}-it
+  hostname: {{ name }}-{{ role }}
+  ports:
+    - "{{ ports[role] }}:{{ internal_port }}"
+{% if tls %}
+{{ tls_node() }}
+  command:
+    - mongod
+    - --{{ role }}svr
+    - --replSet
+    - {{ replica_prefix }}-{{ role }}-rs
+    - --port
+    - "{{ internal_port }}"
+    - --bind_ip_all
+{% else %}
+  command: mongod --{{ role }}svr --replSet {{ replica_prefix }}-{{ role }}-rs --port {{ internal_port }} --bind_ip_all
+{% endif %}
+{{ healthcheck(internal_port) }}
+
+{% endfor %}
+{{ name }}-init:
+  image: {{ image | tojson }}
+  container_name: {{ name }}-init-it
+  depends_on:
+    {{ name }}-config:
+      condition: service_healthy
+    {{ name }}-shard:
+      condition: service_healthy
+{% if tls %}
+{{ tls_init("initialize-mongodb-replica-sets-tls.sh") }}
+  command:
+    - "{{ replica_prefix }}-config-rs"
+    - "{{ name }}-config:37019"
+    - "{{ replica_prefix }}-shard-rs"
+    - "{{ name }}-shard:37018"
+{% else %}
+  entrypoint:
+    - bash
+    - -lc
+    - |
+      set -euo pipefail
+{% for role, port in [("config", 37019), ("shard", 37018)] %}
+      mongosh "mongodb://{{ name }}-{{ role }}:{{ port }}/admin" --quiet --eval "
+        if (!db.hello().setName) {
+          const result = rs.initiate({
+            _id: '{{ replica_prefix }}-{{ role }}-rs',
+{% if role == "config" %}
+            configsvr: true,
+{% endif %}
+            members: [{ _id: 0, host: '{{ name }}-{{ role }}:{{ port }}' }]
+          });
+          if (!result.ok) { printjson(result); quit(1); }
+        }"
+{% endfor %}
+      for target in "{{ name }}-config:37019" "{{ name }}-shard:37018"; do
+        ready=false
+        for _ in $$(seq 1 60); do
+          if mongosh "mongodb://$${target}/admin" --quiet --eval "quit(db.adminCommand({ hello: 1 }).isWritablePrimary ? 0 : 1)" >/dev/null 2>&1; then
+            ready=true
+            break
+          fi
+          sleep 1
+        done
+        if [ "$$ready" != true ]; then
+          echo "MongoDB replica set at $${target} failed to elect a primary" >&2
+          exit 1
+        fi
+      done
+{% endif %}
+
+{{ name }}-mongos:
+  image: {{ image | tojson }}
+  container_name: {{ name }}-mongos-it
+  hostname: {{ name }}-mongos
+  depends_on:
+    {{ name }}-init:
+      condition: service_completed_successfully
+  ports:
+    - "{{ ports.mongos }}:37017"
+{% if tls %}
+{{ tls_node() }}
+  command:
+    - mongos
+    - --configdb
+    - {{ replica_prefix }}-config-rs/{{ name }}-config:37019
+    - --port
+    - "37017"
+    - --bind_ip_all
+{% else %}
+  command: mongos --configdb {{ replica_prefix }}-config-rs/{{ name }}-config:37019 --port 37017 --bind_ip_all
+{% endif %}
+{{ healthcheck(37017) }}
+
+{{ name }}-add-shard-init:
+  image: {{ image | tojson }}
+  container_name: {{ name }}-add-shard-init-it
+  depends_on:
+    {{ name }}-mongos:
+      condition: service_healthy
+{% if tls %}
+{{ tls_init("register-mongodb-shard-tls.sh") }}
+  command:
+    - "{{ name }}-mongos:37017"
+    - "{{ replica_prefix }}-shard-rs"
+    - "{{ name }}-shard:37018"
+{% else %}
+  entrypoint:
+    - bash
+    - -lc
+    - |
+      set -euo pipefail
+      mongosh "mongodb://{{ name }}-mongos:37017/admin" --quiet --eval "
+        const result = sh.addShard('{{ replica_prefix }}-shard-rs/{{ name }}-shard:37018');
+        if (!result.ok) { printjson(result); quit(1); }"
+{% endif %}
