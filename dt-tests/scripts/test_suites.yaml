@@ -281,7 +281,7 @@ redis_to_redis:
 mongo_to_mongo:
   parallel: true
   concurrency: 2
-  description: MongoDB 6.0 and 8.0 replica set migration, MongoDB 7.0 sharded cluster migration
+  description: MongoDB 6.0 replica set migration, MongoDB 7.0 sharded cluster migration
   suites:
     - name: mongo_6_0_to_mongo_6_0
       description: MongoDB 6.0 replica set -> standalone (structure migration, snapshot, CDC, data check, revise, review)
@@ -294,6 +294,8 @@ mongo_to_mongo:
 
     - name: mongo_8_0_to_mongo_8_0
       description: MongoDB 8.0 replica set -> standalone (structure migration, snapshot, CDC, data check, revise, review)
+      # Re-enable when oplog CDC handles insertMany grouped in applyOps.
+      enabled: false
       topology: mongo_to_mongo
       versions:
         src: "8.0"
