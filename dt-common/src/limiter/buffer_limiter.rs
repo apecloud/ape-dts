@@ -1,7 +1,10 @@
 use crate::{
     config::limiter_config::{CapacityLimiterConfig, RateLimiterConfig},
-    limiter::base_limiter::{Limiter, UnitType},
-    limiter::rate_limiter::RateLimiter,
+    limiter::{
+        base_limiter::{Limiter, UnitType},
+        capacity_limiter::CapacityLimiter,
+        rate_limiter::RateLimiter,
+    },
     log_error,
     meta::dt_data::DtItem,
 };
@@ -25,24 +28,20 @@ impl BufferLimiter {
 
         if let Some(cap_cfg) = capacity_limiter_config {
             if cap_cfg.buffer_size > 0 {
-                limiters.push(Box::new(
-                    crate::limiter::capacity_limiter::CapacityLimiter::new(
-                        cap_cfg.buffer_size,
-                        UnitType::Records,
-                    ),
-                ));
+                limiters.push(Box::new(CapacityLimiter::new(
+                    cap_cfg.buffer_size,
+                    UnitType::Records,
+                )));
             }
 
             if cap_cfg.buffer_memory_mb > 0
                 && cap_cfg.buffer_memory_mb as u64 <= (u32::MAX / (1024 * 1024)) as u64
             {
                 let capacity_bytes = cap_cfg.buffer_memory_mb * 1024 * 1024;
-                limiters.push(Box::new(
-                    crate::limiter::capacity_limiter::CapacityLimiter::new(
-                        capacity_bytes,
-                        UnitType::Bytes,
-                    ),
-                ));
+                limiters.push(Box::new(CapacityLimiter::new(
+                    capacity_bytes,
+                    UnitType::Bytes,
+                )));
             } else if cap_cfg.buffer_memory_mb > 0 {
                 log_error!(
                     "buffer_memory_mb={} is too large and will be ignored to prevent overflow",
@@ -58,32 +57,25 @@ impl BufferLimiter {
         }
     }
 
-    pub async fn acquire(&self, dt_item: &DtItem) -> anyhow::Result<()> {
+    pub async fn acquire(&self, item: &DtItem) -> anyhow::Result<()> {
         for limiter in &self.limiters {
-            match limiter.get_unit_type().await {
-                UnitType::Bytes => {
-                    let size = dt_item.dt_data.get_data_size() as u32;
-                    limiter.acquire(size).await?;
-                }
-                UnitType::Records => {
-                    limiter.acquire(1).await?;
-                }
-            }
+            limiter
+                .acquire(Self::amount(item, limiter.unit_type()))
+                .await?;
         }
         Ok(())
     }
 
-    pub async fn release(&self, dt_item: &DtItem) {
+    pub fn release(&self, item: &DtItem) {
         for limiter in &self.limiters {
-            match limiter.get_unit_type().await {
-                UnitType::Bytes => {
-                    let size = dt_item.dt_data.get_data_size() as u32;
-                    limiter.release(size).await;
-                }
-                UnitType::Records => {
-                    limiter.release(1).await;
-                }
-            }
+            limiter.release(Self::amount(item, limiter.unit_type()));
+        }
+    }
+
+    fn amount(item: &DtItem, unit: UnitType) -> u32 {
+        match unit {
+            UnitType::Bytes => u32::try_from(item.get_data_size()).unwrap_or(u32::MAX),
+            UnitType::Records => 1,
         }
     }
 }
@@ -99,6 +91,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    use futures::FutureExt;
     use tokio::sync::Barrier;
 
     use super::BufferLimiter;
@@ -202,7 +195,7 @@ mod tests {
                 tokio::spawn(async move {
                     barrier.wait().await; // all tasks race together
                     limiter.acquire(&item).await.unwrap();
-                    limiter.release(&item).await;
+                    limiter.release(&item);
                 })
             })
             .collect();
@@ -244,7 +237,7 @@ mod tests {
                 tokio::spawn(async move {
                     barrier.wait().await;
                     limiter.acquire(&item).await.unwrap();
-                    limiter.release(&item).await;
+                    limiter.release(&item);
                 })
             })
             .collect();
@@ -293,7 +286,7 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(50)).await;
 
                     in_flight.fetch_sub(1, Ordering::SeqCst);
-                    limiter.release(&item).await;
+                    limiter.release(&item);
                 })
             })
             .collect();
@@ -344,7 +337,7 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(50)).await;
 
                     in_flight.fetch_sub(1, Ordering::SeqCst);
-                    limiter.release(&item).await;
+                    limiter.release(&item);
                 })
             })
             .collect();
@@ -400,7 +393,7 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(30)).await;
 
                     in_flight.fetch_sub(1, Ordering::SeqCst);
-                    limiter.release(&item).await;
+                    limiter.release(&item);
                     completed.fetch_add(1, Ordering::SeqCst);
                 })
             })
@@ -435,7 +428,7 @@ mod tests {
         // Exhaust and return all permits sequentially.
         for _ in 0..CAPACITY {
             limiter.acquire(&item).await.unwrap();
-            limiter.release(&item).await;
+            limiter.release(&item);
         }
 
         // Now all CAPACITY tasks should acquire without blocking.
@@ -450,7 +443,7 @@ mod tests {
                 tokio::spawn(async move {
                     barrier.wait().await;
                     limiter.acquire(&item).await.unwrap();
-                    limiter.release(&item).await;
+                    limiter.release(&item);
                 })
             })
             .collect();
@@ -491,7 +484,7 @@ mod tests {
         let handle = tokio::spawn(async move {
             limiter2.acquire(&item2).await.unwrap();
             second_acquired2.store(1, Ordering::SeqCst);
-            limiter2.release(&item2).await;
+            limiter2.release(&item2);
         });
 
         // Give the spawned task time to reach acquire and block.
@@ -503,7 +496,7 @@ mod tests {
         );
 
         // Unblock: release the first item.
-        limiter.release(&item).await;
+        limiter.release(&item);
         handle.await.unwrap();
 
         assert_eq!(
@@ -511,5 +504,35 @@ mod tests {
             1,
             "second item should have completed after release"
         );
+    }
+
+    #[tokio::test]
+    async fn oversized_items_reserve_and_return_the_entire_byte_budget() {
+        const BUDGET: usize = 1024 * 1024;
+        let (_, capacity) = build_configs(0, 0, 0, 1);
+        let limiter = BufferLimiter::from_config(None, Some(&capacity)).unwrap();
+        let one = bytes_item(1);
+        let full = bytes_item(BUDGET);
+        for size in [
+            BUDGET,
+            BUDGET + 1,
+            #[cfg(target_pointer_width = "64")]
+            {
+                u32::MAX as usize + 1
+            },
+        ] {
+            let item = bytes_item(size);
+            limiter.acquire(&one).now_or_never().unwrap().unwrap();
+            assert!(limiter.acquire(&item).now_or_never().is_none());
+            limiter.release(&one);
+
+            limiter.acquire(&item).now_or_never().unwrap().unwrap();
+            assert!(limiter.acquire(&one).now_or_never().is_none());
+            limiter.release(&item);
+
+            limiter.acquire(&full).now_or_never().unwrap().unwrap();
+            assert!(limiter.acquire(&one).now_or_never().is_none());
+            limiter.release(&full);
+        }
     }
 }

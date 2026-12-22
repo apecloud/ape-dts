@@ -11,7 +11,14 @@ use dt_common::{
     log_diff, log_miss, log_summary, log_warn,
     meta::{
         dt_data::{DtData, DtItem},
-        redis::{redis_entry::RedisEntry, redis_object::RedisObject},
+        redis::{
+            rdb_value::{
+                types::{RDB_TYPE_MODULE, RDB_TYPE_MODULE_2},
+                RdbValue, RedisStream,
+            },
+            redis_entry::RedisEntry,
+            redis_object::RedisObject,
+        },
     },
     monitor::{counter_type::CounterType, task_metrics::TaskMetricsType},
     resource::ResourceKind,
@@ -25,6 +32,7 @@ use super::{
     base_checker::{is_summary_consistent, CheckContext},
     check_log::{CheckLog, CheckTableSummaryLog, DiffColValue},
 };
+use crate::extractor::redis::rdb::rdb_parser::RdbParser;
 
 const STRING_CHUNK_BYTES: usize = 64 * 1024;
 type Differences = HashMap<String, DiffColValue>;
@@ -99,6 +107,7 @@ pub struct RedisChecker {
     clock: Instant,
     clock_epoch_ms: i64,
     ctx: CheckContext,
+    length_only_count: u64,
     failed: bool,
     closed: bool,
 }
@@ -125,6 +134,7 @@ impl RedisChecker {
             clock: Instant::now(),
             clock_epoch_ms: started_at.timestamp_millis(),
             ctx,
+            length_only_count: 0,
             failed: false,
             closed: false,
         })
@@ -137,7 +147,7 @@ impl RedisChecker {
     fn target_database(&self, db: i64) -> anyhow::Result<i64> {
         map_db(self.router.as_ref(), db)
     }
-    async fn compare_snapshot(&mut self, entry: &RedisEntry) -> anyhow::Result<Outcome> {
+    async fn compare_snapshot(&mut self, entry: &mut RedisEntry) -> anyhow::Result<Outcome> {
         let db = self.target_database(entry.db_id)?;
         let key = entry.key.as_bytes();
         let source_expiry = match entry.expire_at_ms {
@@ -176,7 +186,7 @@ impl RedisChecker {
                 "type".into(),
                 difference(Some(kind.clone()), Some(before.kind.clone())),
             );
-        } else if let Some(mut diff) = self.snapshot_content_diff(entry, db).await? {
+        } else if let Some(mut diff) = self.snapshot_content_diff(entry, db, &kind).await? {
             diff.src_type = Some(kind);
             diff.dst_type = Some(before.kind.clone());
             differences.insert("value".into(), diff);
@@ -190,7 +200,7 @@ impl RedisChecker {
                 ),
             );
         }
-        let after = metadata(&mut self.target, db, key, self.clock).await?;
+        let after = metadata(&mut self.target, db, entry.key.as_bytes(), self.clock).await?;
         if before.kind != after.kind || !before.expiry.same(&after.expiry, self.tolerance) {
             return Ok(Outcome::Unstable);
         }
@@ -203,34 +213,44 @@ impl RedisChecker {
 
     async fn snapshot_content_diff(
         &mut self,
-        entry: &RedisEntry,
+        entry: &mut RedisEntry,
         db: i64,
+        kind: &str,
     ) -> anyhow::Result<Option<DiffColValue>> {
+        RdbParser::decode_raw(entry).await?;
         let key = entry.key.as_bytes();
-        let (command, expected_len) = match &entry.value {
-            RedisObject::String(value) => ("STRLEN", value.value.bytes.len()),
-            RedisObject::List(value) => ("LLEN", value.elements.len()),
-            RedisObject::Hash(value) => ("HLEN", value.value.len()),
-            RedisObject::Set(value) => ("SCARD", value.elements.len()),
-            RedisObject::Zset(value) => ("ZCARD", value.elements.len()),
-            RedisObject::Stream(value) => (
-                "XLEN",
-                value.cmds.iter().filter(|cmd| is_stream_entry(cmd)).count(),
-            ),
-            _ => bail!(
-                "Redis checker does not support value type: {}",
-                entry.get_type()
-            ),
+        let expected_len = match (&entry.rdb_value, &entry.value) {
+            (Some(RdbValue::Metadata(meta)), _) => meta.logic_len,
+            (_, RedisObject::String(value)) => value.value.bytes.len(),
+            (_, RedisObject::List(value)) => value.elements.len(),
+            (_, RedisObject::Hash(value)) => value.value.len(),
+            (_, RedisObject::Set(value)) => value.elements.len(),
+            (_, RedisObject::Zset(value)) => value.elements.len(),
+            (_, RedisObject::Stream(value)) => value
+                .events
+                .iter()
+                .filter(|e| matches!(e, RedisStream::Entry { .. }))
+                .count(),
+            _ => bail!("Redis checker requires a complete RDB value"),
+        };
+        let command = match kind {
+            "string" => "STRLEN",
+            "list" => "LLEN",
+            "hash" => "HLEN",
+            "set" => "SCARD",
+            "zset" => "ZCARD",
+            "stream" => "XLEN",
+            _ => bail!("Redis checker does not support value type: {kind}"),
         };
         let length: usize = self
             .target
             .query(db, key, redis::cmd(command).arg(key))
             .await?;
-        if length != expected_len && !matches!(entry.value, RedisObject::String(_)) {
-            return Ok(Some(difference(
-                Some(format!("{expected_len} elements")),
-                Some(format!("{length} elements")),
-            )));
+        // Split keys are checked once, using their final metadata. Equal lengths do not guarantee equal contents.
+        if matches!(entry.rdb_value, Some(RdbValue::Metadata(_)))
+            || (length != expected_len && kind != "string")
+        {
+            return Ok(length_difference(kind, expected_len, length));
         }
         match &entry.value {
             RedisObject::String(value) => {
@@ -358,7 +378,10 @@ impl RedisChecker {
                 }
             }
             RedisObject::Stream(value) => {
-                let mut entries = value.cmds.iter().filter(|cmd| is_stream_entry(cmd));
+                let mut entries = value.events.iter().filter_map(|event| match event {
+                    RedisStream::Entry { id, fields } => Some((id.as_bytes(), fields.as_slice())),
+                    _ => None,
+                });
                 let mut start = "-".to_string();
                 loop {
                     let page: Vec<_> = entries.by_ref().take(self.page_size).collect();
@@ -378,8 +401,7 @@ impl RedisChecker {
                                 .arg(page.len()),
                         )
                         .await?;
-                    for (i, cmd) in page.iter().enumerate() {
-                        let id = &cmd.args[2];
+                    for (i, (id, expected)) in page.into_iter().enumerate() {
                         let Some((actual_id, fields)) = found.get(i) else {
                             return Ok(Some(difference(
                                 Some(format!("entry ID {}", preview(id))),
@@ -392,7 +414,6 @@ impl RedisChecker {
                                 Some(format!("entry ID {actual_id}")),
                             )));
                         }
-                        let expected = &cmd.args[3..];
                         if fields != expected {
                             let index = first_difference(expected, fields) / 2;
                             let render = |values: &[Vec<u8>]| {
@@ -416,10 +437,12 @@ impl RedisChecker {
                     start = next;
                 }
                 let expected_id = value
-                    .cmds
+                    .events
                     .iter()
-                    .find(|cmd| cmd.get_name().eq_ignore_ascii_case("XSETID"))
-                    .and_then(|cmd| cmd.args.get(2))
+                    .find_map(|event| match event {
+                        RedisStream::SetId { last_id, .. } => Some(last_id.as_bytes()),
+                        _ => None,
+                    })
                     .context("RDB stream lacks its last-generated-id")?;
                 let info: Vec<redis::Value> = self
                     .target
@@ -440,26 +463,13 @@ impl RedisChecker {
 }
 
 impl RedisChecker {
-    fn key(&self, item: &DtItem) -> anyhow::Result<Option<CheckKey>> {
-        let DtData::Redis { entry } = &item.dt_data else {
-            bail!("Redis checker received non-Redis data")
-        };
-        let key = CheckKey {
-            db: entry.db_id.to_string(),
-            key: entry.key.bytes.clone(),
-        };
-        Ok(self.selected(&key)?.then_some(key))
-    }
     fn target_db(&self, db: &str) -> anyhow::Result<String> {
         Ok(self.target_database(db.parse()?)?.to_string())
     }
     pub fn sink_ids(&self) -> Vec<String> {
         self.target.node_ids()
     }
-    async fn compare_item(&mut self, item: &DtItem) -> anyhow::Result<Outcome> {
-        let DtData::Redis { entry } = &item.dt_data else {
-            bail!("Redis checker received non-Redis data")
-        };
+    async fn compare_item(&mut self, entry: &mut RedisEntry) -> anyhow::Result<Outcome> {
         match self.compare_snapshot(entry).await {
             Err(error) if unstable_read(&error) => Ok(Outcome::Unstable),
             result => result,
@@ -477,17 +487,18 @@ impl RedisChecker {
         let mut pending = Vec::new();
         let mut checked = 0;
         for item in items {
-            if matches!(
-                item.dt_data,
-                DtData::Heartbeat {} | DtData::Begin { .. } | DtData::Commit { .. }
-            ) {
-                continue;
-            }
-            let Some(key) = self.key(&item)? else {
+            let mut entry = match item.dt_data {
+                DtData::Heartbeat {} | DtData::Begin { .. } | DtData::Commit { .. } => continue,
+                DtData::Redis { entry } => entry,
+                _ => bail!("Redis checker received non-Redis data"),
+            };
+            let Some(key) = snapshot_key(&entry) else {
                 continue;
             };
-            if matches!(&item.dt_data, DtData::Redis { entry } if matches!(entry.value, RedisObject::Module(_)))
-            {
+            if !self.selected(&key)? {
+                continue;
+            }
+            if matches!(entry.value_type_byte, RDB_TYPE_MODULE | RDB_TYPE_MODULE_2) {
                 log_warn!(
                     "skip Redis module value check: db={}, key_hex={}",
                     key.db,
@@ -499,11 +510,14 @@ impl RedisChecker {
                 self.ctx.summary.merge_table(table);
                 continue;
             }
-            let outcome = self.compare_item(&item).await?;
+            if matches!(entry.rdb_value, Some(RdbValue::Metadata(_))) {
+                self.length_only_count += 1;
+            }
+            let outcome = self.compare_item(&mut entry).await?;
             self.record_checked(&key.db, 1)?;
             checked += 1;
             if !matches!(outcome, Outcome::Equal) {
-                pending.push((item, key, outcome));
+                pending.push((entry, key, outcome));
             }
         }
         // Retain the incoming snapshot only for this bounded batch, including retries.
@@ -513,10 +527,10 @@ impl RedisChecker {
             }
             sleep(Duration::from_secs(self.ctx.retry_interval_secs)).await;
             let mut remaining = Vec::new();
-            for (item, key, _) in pending {
-                let outcome = self.compare_item(&item).await?;
+            for (mut entry, key, _) in pending {
+                let outcome = self.compare_item(&mut entry).await?;
                 if !matches!(outcome, Outcome::Equal) {
-                    remaining.push((item, key, outcome));
+                    remaining.push((entry, key, outcome));
                 }
             }
             pending = remaining;
@@ -608,6 +622,9 @@ impl RedisChecker {
         if self.failed {
             self.ctx.summary.skip_count += 1;
         }
+        if self.length_only_count > 0 {
+            log_warn!("Redis checker selected {} large keys for length-only comparison. Equal lengths do not guarantee equal contents.", self.length_only_count);
+        }
         self.ctx.summary.end_time = Local::now().to_rfc3339();
         self.ctx.summary.is_consistent = is_summary_consistent(&self.ctx.summary, self.failed);
         self.ctx.summary.sort_tables();
@@ -622,11 +639,6 @@ impl RedisChecker {
     }
 }
 
-fn is_stream_entry(cmd: &dt_common::meta::redis::redis_object::RedisCmd) -> bool {
-    cmd.get_name().eq_ignore_ascii_case("XADD")
-        && cmd.args.len() >= 3
-        && !cmd.args[2].eq_ignore_ascii_case(b"MAXLEN")
-}
 fn unstable_read(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<redis::RedisError>()
@@ -681,6 +693,31 @@ fn string_difference(src: &[u8], dst: &[u8], start: usize) -> DiffColValue {
         Some(format!("byte {}: {}", start + index, preview(suffix)))
     };
     difference(render(src), render(dst))
+}
+
+// A key is complete at either its single raw value or the end of a split sequence.
+fn snapshot_key(entry: &RedisEntry) -> Option<CheckKey> {
+    match entry.rdb_value {
+        Some(RdbValue::Raw(_) | RdbValue::Metadata(_)) => Some(CheckKey {
+            db: entry.db_id.to_string(),
+            key: entry.key.bytes.clone(),
+        }),
+        _ => None,
+    }
+}
+
+fn length_difference(kind: &str, expected: usize, actual: usize) -> Option<DiffColValue> {
+    (expected != actual).then(|| {
+        let unit = if kind == "string" {
+            "bytes"
+        } else {
+            "elements"
+        };
+        difference(
+            Some(format!("{expected} {unit}")),
+            Some(format!("{actual} {unit}")),
+        )
+    })
 }
 
 fn difference(src: Option<String>, dst: Option<String>) -> DiffColValue {
@@ -803,7 +840,55 @@ fn stream_last_id(values: &[redis::Value]) -> anyhow::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::display_key;
+    use dt_common::meta::redis::{
+        rdb_value::{RdbMetadata, RdbValue},
+        redis_entry::RedisEntry,
+        redis_object::RedisString,
+    };
+
+    use super::{display_key, length_difference, snapshot_key};
+
+    #[test]
+    fn snapshot_checks_only_complete_values() {
+        let mut entry = RedisEntry::new();
+        entry.key = RedisString::from("key".to_owned());
+        entry.db_id = 3;
+        for value in [
+            None,
+            Some(RdbValue::Del),
+            Some(RdbValue::List(RedisString::new())),
+            Some(RdbValue::ExpireAt(123)),
+        ] {
+            entry.rdb_value = value;
+            assert!(snapshot_key(&entry).is_none());
+        }
+        for value in [
+            RdbValue::Raw(vec![0]),
+            RdbValue::Metadata(RdbMetadata {
+                encoded_size: 4,
+                logic_len: 1,
+            }),
+        ] {
+            entry.rdb_value = Some(value);
+            let key = snapshot_key(&entry).unwrap();
+            assert_eq!(key.db, "3");
+            assert_eq!(key.key, b"key");
+        }
+    }
+
+    #[test]
+    fn length_only_comparison_distinguishes_bytes_from_members() {
+        for (kind, unit) in [
+            ("string", "bytes"),
+            ("hash", "elements"),
+            ("stream", "elements"),
+        ] {
+            assert!(length_difference(kind, 7, 7).is_none());
+            let diff = length_difference(kind, 7, 0).unwrap();
+            assert_eq!(diff.src, Some(format!("7 {unit}")));
+            assert_eq!(diff.dst, Some(format!("0 {unit}")));
+        }
+    }
 
     #[test]
     fn display_key_keeps_text_readable_and_binary_keys_unambiguous() {

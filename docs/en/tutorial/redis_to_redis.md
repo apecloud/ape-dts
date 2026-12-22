@@ -121,6 +121,7 @@ cat <<EOL > /tmp/ape_dts/task_config.ini
 [extractor]
 db_type=redis
 extract_type=snapshot_and_cdc
+rdb_split_threshold_mb=512
 repl_id=
 now_db_id=0
 repl_port=10008
@@ -133,7 +134,6 @@ include=*
 [sinker]
 db_type=redis
 sink_type=write
-method=restore
 url=redis://:123456@127.0.0.1:6390
 
 [filter]
@@ -200,6 +200,8 @@ Standalone Redis snapshot checks compare data without writing to the target:
 - Key types and logical values for string, hash, list, set, zset, and stream.
 - Persistent/expiring state and expiration deadlines, using `[sinker].ttl_tolerance_ms`.
 
+Standalone Redis snapshot checks use `[extractor].rdb_split_threshold_mb` (default 512 MB). Unsplit keys retain full content checks. For split keys, the checker compares only existence, type, key TTL and logical length. Length means decoded bytes for strings, fields for hashes, members for collections and live messages for streams. Setting the threshold to `0` limits content checks to length for every splittable key. Equal lengths can hide different contents, ordering, scores or stream IDs. Checking hash field expiration remains unsupported.
+
 TTL is part of snapshot checking; no separate Redis structure check is needed.
 
 ## Configuration
@@ -243,12 +245,12 @@ Database filters select source databases; database mappings must be one-to-one w
 
 ## Check flow
 
-1. Read the source snapshot through the existing PSYNC/RDB extractor and compare each key against the target by type and logical content.
+1. Read the source snapshot through the existing PSYNC/RDB extractor and compare each key against the target by type and either logical content or length.
 2. Retry differences according to `recheck_count` and `recheck_interval_secs`, comparing the same source snapshot against the target.
 
 To find keys that exist only on the target, run a separate task with the source and target swapped.
 
-Set `[checker].sample_percent` for sampled checking, or omit it for a full check.
+Set `[checker].sample_percent` for sampled checking, or omit it to check every selected key.
 Keep source/checker clocks synchronized for TTL comparison. Use a quiet write window when strict
 consistency is required, since source and target reads do not share an atomic snapshot.
 

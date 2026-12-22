@@ -1,6 +1,6 @@
 use dt_common::meta::redis::redis_object::{RedisString, StringObject};
 
-use crate::extractor::redis::rdb::reader::rdb_reader::RdbReader;
+use crate::extractor::redis::rdb::reader::RdbReader;
 
 pub struct StringParser {}
 

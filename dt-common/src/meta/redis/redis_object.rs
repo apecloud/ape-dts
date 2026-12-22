@@ -1,6 +1,9 @@
 use std::{collections::HashMap, string::FromUtf8Error};
 
-use super::command::key_parser::KeyParser;
+use super::{
+    command::key_parser::KeyParser,
+    rdb_value::{types::*, RedisStream},
+};
 
 const TYPE_STRING: &str = "string";
 const TYPE_LIST: &str = "list";
@@ -36,6 +39,34 @@ impl RedisObject {
             Self::Unknown => TYPE_UNKNOWN,
         }
         .to_string()
+    }
+
+    pub fn rdb_type_name(type_byte: u8) -> &'static str {
+        match type_byte {
+            RDB_TYPE_STRING => TYPE_STRING,
+            RDB_TYPE_LIST
+            | RDB_TYPE_LIST_ZIPLIST
+            | RDB_TYPE_LIST_QUICKLIST
+            | RDB_TYPE_LIST_QUICKLIST_2 => TYPE_LIST,
+            RDB_TYPE_HASH
+            | RDB_TYPE_HASH_ZIPMAP
+            | RDB_TYPE_HASH_ZIPLIST
+            | RDB_TYPE_HASH_LISTPACK
+            | RDB_TYPE_HASH_METADATA_PRE_GA
+            | RDB_TYPE_HASH_METADATA
+            | RDB_TYPE_HASH_LISTPACK_EX_PRE_GA
+            | RDB_TYPE_HASH_LISTPACK_EX => TYPE_HASH,
+            RDB_TYPE_SET | RDB_TYPE_SET_INTSET | RDB_TYPE_SET_LISTPACK => TYPE_SET,
+            RDB_TYPE_ZSET | RDB_TYPE_ZSET_2 | RDB_TYPE_ZSET_ZIPLIST | RDB_TYPE_ZSET_LISTPACK => {
+                TYPE_ZSET
+            }
+            RDB_TYPE_MODULE | RDB_TYPE_MODULE_2 => TYPE_MODULE,
+            RDB_TYPE_STREAM_LISTPACKS
+            | RDB_TYPE_STREAM_LISTPACKS_2
+            | RDB_TYPE_STREAM_LISTPACKS_3
+            | RDB_TYPE_STREAM_LISTPACKS_4 => TYPE_STREAM,
+            _ => TYPE_UNKNOWN,
+        }
     }
 
     pub fn new(key_type: &str) -> Self {
@@ -108,15 +139,17 @@ impl SetObject {
 
 #[derive(Debug, Clone)]
 pub struct StreamObject {
+    pub can_rewrite: bool,
     pub key: RedisString,
-    pub cmds: Vec<RedisCmd>,
+    pub events: Vec<RedisStream>,
 }
 
 impl StreamObject {
     pub fn new() -> Self {
         Self {
             key: RedisString::new(),
-            cmds: vec![],
+            can_rewrite: false,
+            events: vec![],
         }
     }
 }
@@ -188,7 +221,7 @@ impl From<Vec<u8>> for RedisString {
 impl From<String> for RedisString {
     fn from(str: String) -> Self {
         Self {
-            bytes: str.as_bytes().to_vec(),
+            bytes: str.into_bytes(),
         }
     }
 }
@@ -305,11 +338,10 @@ impl RedisObject {
             }
             RedisObject::Hash(v) => {
                 let mut size = 0;
-                for (key, value) in v.value.iter() {
-                    let (hash_value, expire) = value;
-                    size += key.bytes.len() + hash_value.bytes.len() + 8;
-                    if expire.is_some() {
-                        size += 8;
+                for (key, (value, expire)) in &v.value {
+                    size += key.bytes.len() + value.bytes.len();
+                    if let Some(expire) = expire {
+                        size += expire.bytes.len();
                     }
                 }
                 size + v.key.bytes.len()
@@ -330,10 +362,8 @@ impl RedisObject {
             }
             RedisObject::Stream(v) => {
                 let mut size = 0;
-                for cmd in v.cmds.iter() {
-                    for arg in cmd.args.iter() {
-                        size += arg.len();
-                    }
+                for event in &v.events {
+                    size += event.get_malloc_size();
                 }
                 size + v.key.bytes.len()
             }

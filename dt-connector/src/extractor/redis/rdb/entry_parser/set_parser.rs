@@ -1,72 +1,76 @@
 use std::io::Cursor;
 
 use anyhow::bail;
-use byteorder::{ByteOrder, LittleEndian, ReadBytesExt};
+use byteorder::{LittleEndian, ReadBytesExt};
 use dt_common::error::DtError;
-use dt_common::meta::redis::redis_object::{RedisString, SetObject};
+use dt_common::meta::redis::redis_object::RedisString;
 
-use crate::extractor::redis::{rdb::reader::rdb_reader::RdbReader, StreamReader};
+use super::ElementParser;
+use crate::extractor::redis::rdb::{
+    rdb_types::{RDB_TYPE_SET, RDB_TYPE_SET_INTSET, RDB_TYPE_SET_LISTPACK},
+    reader::{ListPack, RdbReader},
+};
 
-pub struct SetParser {}
+pub(crate) enum SetParser {
+    Strings(u64),
+    IntSet {
+        reader: Cursor<Vec<u8>>,
+        width: u32,
+        remaining: u32,
+    },
+    ListPack(ListPack),
+}
 
 impl SetParser {
-    pub async fn load_from_buffer(
-        reader: &mut RdbReader<'_>,
-        key: RedisString,
-        type_byte: u8,
-    ) -> anyhow::Result<SetObject> {
-        let mut obj = SetObject::new();
-        obj.key = key;
-
+    pub(crate) async fn new(reader: &mut RdbReader<'_>, type_byte: u8) -> anyhow::Result<Self> {
         match type_byte {
-            super::RDB_TYPE_SET => Self::read_str_set(&mut obj, reader).await?,
-            super::RDB_TYPE_SET_INTSET => Self::read_int_set(&mut obj, reader).await?,
-            super::RDB_TYPE_SET_LISTPACK => obj.elements = reader.read_list_pack().await?,
-            _ => {
-                bail! {DtError::redis_rdb(format!(
-                    "unknown set type. type_byte=[{}]",
-                    type_byte
-                ))}
+            RDB_TYPE_SET => Ok(Self::Strings(reader.read_length().await?)),
+            RDB_TYPE_SET_LISTPACK => Ok(Self::ListPack(ListPack::read(reader).await?)),
+            RDB_TYPE_SET_INTSET => {
+                let mut reader = Cursor::new(reader.read_string().await?.bytes);
+                let width = reader.read_u32::<LittleEndian>()?;
+                let remaining = reader.read_u32::<LittleEndian>()?;
+                Ok(Self::IntSet {
+                    reader,
+                    width,
+                    remaining,
+                })
+            }
+            _ => bail!(DtError::redis_rdb(format!("unknown set type {type_byte}"))),
+        }
+    }
+}
+
+impl ElementParser for SetParser {
+    type Elem = RedisString;
+
+    async fn next_elem(
+        &mut self,
+        reader: &mut RdbReader<'_>,
+    ) -> anyhow::Result<Option<RedisString>> {
+        match self {
+            Self::Strings(0) | Self::IntSet { remaining: 0, .. } => Ok(None),
+            Self::Strings(remaining) => {
+                *remaining -= 1;
+                reader.read_string().await.map(Some)
+            }
+            Self::ListPack(pack) => pack.next_elem().await,
+            Self::IntSet {
+                reader,
+                width,
+                remaining,
+            } => {
+                *remaining -= 1;
+                let value = match *width {
+                    2 => reader.read_i16::<LittleEndian>()?.to_string(),
+                    4 => reader.read_i32::<LittleEndian>()?.to_string(),
+                    8 => reader.read_i64::<LittleEndian>()?.to_string(),
+                    _ => bail!(DtError::redis_rdb(format!(
+                        "unknown int encoding type: {width:x}"
+                    ))),
+                };
+                Ok(Some(RedisString::from(value)))
             }
         }
-        Ok(obj)
-    }
-
-    pub async fn read_str_set(
-        obj: &mut SetObject,
-        reader: &mut RdbReader<'_>,
-    ) -> anyhow::Result<()> {
-        let size = reader.read_length().await? as usize;
-        for _i in 0..size {
-            obj.elements.push(reader.read_string().await?);
-        }
-        Ok(())
-    }
-
-    pub async fn read_int_set(
-        obj: &mut SetObject,
-        reader: &mut RdbReader<'_>,
-    ) -> anyhow::Result<()> {
-        let buf = reader.read_string().await?;
-        let mut reader = Cursor::new(buf.as_bytes());
-
-        let encoding_type = reader.read_u32::<LittleEndian>()? as usize;
-        let size = reader.read_u32::<LittleEndian>()?;
-        for _ in 0..size {
-            let buf = reader.read_bytes(encoding_type).await?;
-            let int_str = match encoding_type {
-                2 => LittleEndian::read_i16(&buf).to_string(),
-                4 => LittleEndian::read_i32(&buf).to_string(),
-                8 => LittleEndian::read_i64(&buf).to_string(),
-                _ => {
-                    bail! {DtError::redis_rdb(format!(
-                        "unknown int encoding type: {:x}",
-                        encoding_type
-                    ))}
-                }
-            };
-            obj.elements.push(RedisString::from(int_str));
-        }
-        Ok(())
     }
 }

@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+#### Redis
+
+- split supported Redis snapshot keys when their DUMP size reaches `[extractor].rdb_split_threshold_mb` (default 512 MB). To split all supported keys, set the threshold to `0`. For writes, the legacy setting `[sinker].method=rewrite` forces the threshold to `0`. Standalone snapshot checks compare split values by logical length and may miss equal-length differences.
+
 #### SQL Server
 
 - support standalone and inline snapshot row checks for SQL Server targets, including optional repair SQL output and source-side sampling for standalone SQL Server snapshot checks
