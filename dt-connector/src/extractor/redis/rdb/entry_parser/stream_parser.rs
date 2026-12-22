@@ -1,11 +1,24 @@
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    vec::IntoIter,
+};
 
-use anyhow::bail;
+use anyhow::{bail, Context};
 use byteorder::{BigEndian, ByteOrder};
-use dt_common::error::Error;
-use dt_common::meta::redis::redis_object::{RedisCmd, RedisString, StreamObject};
+use dt_common::{
+    error::Error,
+    meta::redis::{
+        rdb_value::RedisStream,
+        redis_object::{RedisString, StreamObject},
+    },
+};
 
-use crate::extractor::redis::rdb::reader::rdb_reader::RdbReader;
+use crate::extractor::redis::rdb::{
+    rdb_types::{
+        RDB_TYPE_STREAM_LISTPACKS_2, RDB_TYPE_STREAM_LISTPACKS_3, RDB_TYPE_STREAM_LISTPACKS_4,
+    },
+    reader::RdbReader,
+};
 
 pub struct StreamParser {}
 
@@ -16,7 +29,7 @@ impl StreamParser {
         type_byte: u8,
     ) -> anyhow::Result<StreamObject> {
         let mut obj = StreamObject::new();
-        obj.key = master_key.clone();
+        obj.key = master_key;
 
         // 1. length(number of listpack), k1, v1, k2, v2, ..., number, ms, seq
 
@@ -26,24 +39,36 @@ impl StreamParser {
             // Load key
             // key is streamId, like: 1612181627287-0
             let key = reader.read_string().await?;
-            let master_ms = BigEndian::read_i64(&key.as_bytes()[..8]); // ms
-            let master_seq = BigEndian::read_i64(&key.as_bytes()[8..]);
+            if key.as_bytes().len() != 16 {
+                bail! {Error::RedisRdbError(format!(
+                    "invalid stream ID byte length: {}",
+                    key.as_bytes().len()
+                ))}
+            }
+            let master_ms = BigEndian::read_u64(&key.as_bytes()[..8]); // ms
+            let master_seq = BigEndian::read_u64(&key.as_bytes()[8..]);
 
             // value is a listpack
-            let elements = reader.read_list_pack().await?;
-            let mut inx = 0usize;
+            let mut elements = reader.read_list_pack().await?.into_iter();
 
             // The front of stream listpack is master entry
             // Parse the master entry
-            let mut count = Self::next_integer(&mut inx, &elements); // count
-            let mut deleted = Self::next_integer(&mut inx, &elements); // deleted
-            let num_fields = Self::next_integer(&mut inx, &elements) as usize; // num-fields
+            let mut count = Self::next_integer(&mut elements)?; // count
+            let mut deleted = Self::next_integer(&mut elements)?; // deleted
+            let num_fields = Self::next_integer(&mut elements)? as usize; // num-fields
 
-            let fields = &elements[3..3 + num_fields]; // fields
-            inx = 3 + num_fields;
+            if num_fields > elements.len() {
+                bail!(Error::RedisRdbError(
+                    "stream field definitions exceed the listpack length".into()
+                ));
+            }
+            let fields: Vec<_> = elements.by_ref().take(num_fields).collect();
 
             // master entry end by zero
-            let last_entry = String::from(Self::next(&mut inx, &elements).clone());
+            let last_entry =
+                String::from_utf8(Self::next(&mut elements)?.bytes).with_context(|| {
+                    Error::RedisRdbError("stream listpack marker is not valid UTF-8".into())
+                })?;
             if last_entry != "0" {
                 bail! {Error::RedisRdbError(format!(
                     "master entry not ends by zero. lastEntry=[{}]",
@@ -53,84 +78,81 @@ impl StreamParser {
 
             // Parse entries
             while count != 0 || deleted != 0 {
-                let flags = Self::next_integer(&mut inx, &elements); // [is_same_fields|is_deleted]
-                let entry_ms = Self::next_integer(&mut inx, &elements);
-                let entry_seq = Self::next_integer(&mut inx, &elements);
-                let value = &format!("{}-{}", entry_ms + master_ms, entry_seq + master_seq);
+                let flags = Self::next_integer(&mut elements)?; // [is_same_fields|is_deleted]
+                let entry_ms = Self::next_integer(&mut elements)?;
+                let entry_seq = Self::next_integer(&mut elements)?;
+                // Redis stores signed listpack deltas for unsigned stream IDs.
+                let id = format!(
+                    "{}-{}",
+                    master_ms.wrapping_add_signed(entry_ms),
+                    master_seq.wrapping_add_signed(entry_seq)
+                );
 
-                let mut cmd = RedisCmd::new();
-                cmd.add_str_arg("xadd");
-                cmd.add_redis_arg(&master_key);
-                cmd.add_str_arg(value);
-
+                let mut pairs = Vec::new();
                 if flags & 2 == 2 {
-                    // same fields, get field from master entry.
-                    for field in fields.iter().take(num_fields) {
-                        cmd.add_redis_arg(field);
-                        cmd.add_redis_arg(Self::next(&mut inx, &elements));
+                    for field in &fields {
+                        pairs.push(field.bytes.clone());
+                        pairs.push(Self::next(&mut elements)?.bytes);
                     }
                 } else {
-                    // get field by lp.Next()
-                    let num = Self::next_integer(&mut inx, &elements) as usize;
-                    for ele in elements[inx..inx + num * 2].iter() {
-                        cmd.add_redis_arg(ele);
+                    let num = Self::next_integer(&mut elements)? as usize;
+                    if num > elements.len() / 2 {
+                        bail!(Error::RedisRdbError(
+                            "stream entry fields exceed the listpack length".into()
+                        ));
                     }
-                    inx += num * 2;
+                    pairs.extend(elements.by_ref().take(num * 2).map(|v| v.bytes));
                 }
 
-                Self::next(&mut inx, &elements); // lp_count
+                Self::next(&mut elements)?; // lp_count
 
                 if flags & 1 == 1 {
                     // is_deleted
                     deleted -= 1;
                 } else {
                     count -= 1;
-                    obj.cmds.push(cmd);
+                    obj.events.push(RedisStream::Entry { id, fields: pairs });
                 }
             }
         }
 
         // Load total number of items inside the stream.
-        reader.read_length().await?;
+        let length = reader.read_length().await?;
+        let mut can_rewrite = type_byte < RDB_TYPE_STREAM_LISTPACKS_4;
+        let live_entries = obj.events.len();
+        if length != live_entries as u64 {
+            bail!(Error::RedisRdbError(
+                "stream length does not match live entries".into()
+            ));
+        }
         // Load the last entry ID.
         let last_ms = reader.read_length().await?;
         let last_seq = reader.read_length().await?;
         let last_id = format!("{}-{}", last_ms, last_seq);
-        if n_list_pack == 0 {
-            // Use the XADD MAXLEN 0 trick to generate an empty stream if
-            // the key we are serializing is an empty string, which is possible
-            // for the Stream type.
-            let mut cmd = RedisCmd::new();
-            cmd.add_str_arg("XADD");
-            cmd.add_redis_arg(&master_key);
-            cmd.add_str_arg("MAXLEN");
-            cmd.add_str_arg("0");
-            cmd.add_str_arg(&last_id);
-            cmd.add_str_arg("x");
-            cmd.add_str_arg("y");
-            obj.cmds.push(cmd);
+        if length == 0 {
+            can_rewrite &= last_ms != 0 || last_seq != 0;
+            obj.events.push(RedisStream::Empty {
+                last_id: last_id.clone(),
+            });
         }
 
-        // Append XSETID after XADD, make sure lastid is correct,
-        // in case of XDEL lastid.
-        let mut cmd = RedisCmd::new();
-        cmd.add_str_arg("XSETID");
-        cmd.add_redis_arg(&master_key);
-        cmd.add_str_arg(&last_id);
-        obj.cmds.push(cmd);
-
-        if type_byte >= super::RDB_TYPE_STREAM_LISTPACKS_2 {
+        let mut history = None;
+        if type_byte >= RDB_TYPE_STREAM_LISTPACKS_2 {
             // Load the first entry ID.
             let _ = reader.read_length().await?; // first_ms
             let _ = reader.read_length().await?; // first_seq
 
             /* Load the maximal deleted entry ID. */
-            let _ = reader.read_length().await?; // max_deleted_ms
-            let _ = reader.read_length().await?; // max_deleted_seq
+            let deleted_ms = reader.read_length().await?;
+            let deleted_seq = reader.read_length().await?;
 
             /* Load the offset. */
-            let _ = reader.read_length().await?; // offset
+            let added = reader.read_length().await?;
+            if deleted_ms != 0 || deleted_seq != 0 || added != length {
+                history = Some((added, format!("{deleted_ms}-{deleted_seq}")));
+            }
         }
+        obj.events.push(RedisStream::SetId { last_id, history });
 
         // 2. nConsumerGroup, groupName, ms, seq, PEL, Consumers
 
@@ -145,24 +167,22 @@ impl StreamParser {
             let last_seq = reader.read_length().await?;
             let last_id = format!("{}-{}", last_ms, last_seq);
 
-            /* Create Group */
-            let mut cmd = RedisCmd::new();
-            cmd.add_str_arg("XGROUP");
-            cmd.add_str_arg("CREATE");
-            cmd.add_redis_arg(&master_key);
-            cmd.add_redis_arg(&group_name);
-            cmd.add_str_arg(&last_id);
-            obj.cmds.push(cmd);
-
-            /* Load group offset. */
-            if type_byte >= super::RDB_TYPE_STREAM_LISTPACKS_2 {
-                reader.read_length().await?; // offset
-            }
+            let entries_read = if type_byte >= RDB_TYPE_STREAM_LISTPACKS_2 {
+                // -1 is the default for an unknown counter, also when ENTRIESREAD is omitted.
+                let count = reader.read_length().await? as i64;
+                (count != -1).then_some(count)
+            } else {
+                None
+            };
+            obj.events.push(RedisStream::Group {
+                group: group_name.clone(),
+                last_id,
+                entries_read,
+            });
 
             /* Load the global PEL */
             let n_pel = reader.read_length().await?;
-            let mut map_id_to_time = HashMap::new();
-            let mut map_id_to_count = HashMap::new();
+            let mut pending = HashMap::new();
 
             for _ in 0..n_pel {
                 // Load streamId
@@ -171,18 +191,16 @@ impl StreamParser {
                 let stream_id = format!("{}-{}", ms, seq);
 
                 // Load deliveryTime
-                let delivery_time = reader.read_u64().await?.to_string();
+                let delivery_time = reader.read_u64().await?;
 
                 // Load deliveryCount
-                let delivery_count = reader.read_length().await?.to_string();
+                let delivery_count = reader.read_length().await?;
 
                 // Save deliveryTime and deliveryCount
-                map_id_to_time.insert(stream_id.clone(), delivery_time);
-                map_id_to_count.insert(stream_id, delivery_count);
+                pending.insert(stream_id, (delivery_time, delivery_count));
             }
 
-            // Generate XCLAIMs for each consumer that happens to
-            // have pending entries. Empty consumers are discarded.
+            // XCLAIM creates the consumer only when there are pending entries.
             let n_consumer = reader.read_length().await?;
             for _i in 0..n_consumer {
                 /* Load consumerName */
@@ -191,55 +209,53 @@ impl StreamParser {
                 /* Load lastSeenTime */
                 let _ = reader.read_u64().await?;
 
-                if type_byte >= super::RDB_TYPE_STREAM_LISTPACKS_3 {
+                if type_byte >= RDB_TYPE_STREAM_LISTPACKS_3 {
                     // consumer->active_time = rdbLoadMillisecondTime(rdb,RDB_VERSION);
-                    let _ = reader.read_u64().await;
+                    reader.read_u64().await?;
                 }
 
                 /* Consumer PEL */
                 let n_pel = reader.read_length().await?;
+                if n_pel == 0 {
+                    obj.events.push(RedisStream::Consumer {
+                        group: group_name.clone(),
+                        consumer: consumer_name,
+                    });
+                    continue;
+                }
                 for _i in 0..n_pel {
                     // Load streamId
                     let ms = reader.read_be_u64().await?;
                     let seq = reader.read_be_u64().await?;
                     let stream_id = format!("{}-{}", ms, seq);
 
-                    /* Send */
-                    let mut cmd = RedisCmd::new();
-                    cmd.add_str_arg("XCLAIM");
-                    cmd.add_redis_arg(&master_key);
-                    cmd.add_redis_arg(&group_name);
-                    cmd.add_redis_arg(&consumer_name);
-                    cmd.add_str_arg("0");
-                    cmd.add_str_arg(&stream_id);
-                    cmd.add_str_arg("TIME");
-                    cmd.add_str_arg(map_id_to_time.get(&stream_id).unwrap());
-                    cmd.add_str_arg("RETRYCOUNT");
-                    cmd.add_str_arg(map_id_to_count.get(&stream_id).unwrap());
-                    cmd.add_str_arg("JUSTID");
-                    cmd.add_str_arg("FORCE");
-                    obj.cmds.push(cmd);
+                    let Some((delivery_time, delivery_count)) = pending.remove(&stream_id) else {
+                        bail! {Error::RedisRdbError(format!(
+                            "pending stream entry {stream_id} has no delivery metadata"
+                        ))}
+                    };
+                    obj.events.push(RedisStream::Pending {
+                        group: group_name.clone(),
+                        consumer: consumer_name.clone(),
+                        id: stream_id,
+                        delivery_time,
+                        delivery_count,
+                    });
                 }
             }
+            // XCLAIM cannot reproduce pending messages without an owning consumer.
+            can_rewrite &= pending.is_empty();
         }
 
         // 3. IDMP (Idempotent Message Producer) config and entries.
         // refer: https://github.com/redis/redis/blob/unstable/src/rdb.c, rdbLoadStreamIdmpEntries
-        if type_byte >= super::RDB_TYPE_STREAM_LISTPACKS_4 {
+        if type_byte >= RDB_TYPE_STREAM_LISTPACKS_4 {
             let _ = reader.read_length().await?; // idmp_duration
             let _ = reader.read_length().await?; // idmp_max_entries
 
             // IDMP dedup state can not be expressed as redis commands,
             // so entries are only consumed to keep the reader in sync.
             let n_producer = reader.read_length().await?;
-            if n_producer > 0 {
-                log::warn!(
-                    "stream [{}] has {} IDMP producers, their deduplication state will NOT be migrated",
-                    master_key,
-                    n_producer
-                );
-            }
-
             for _ in 0..n_producer {
                 let _ = reader.read_string().await?; // producer id
                 let n_entry = reader.read_length().await?;
@@ -254,18 +270,41 @@ impl StreamParser {
             let _ = reader.read_length().await?; // iids_duplicates
         }
 
+        // A deleted message can stay pending, but XCLAIM cannot recreate that PEL entry.
+        if n_consumer_group > 0 && can_rewrite {
+            let mut pending: HashSet<_> = obj.events[live_entries..]
+                .iter()
+                .filter_map(|event| match event {
+                    RedisStream::Pending { id, .. } => Some(id),
+                    _ => None,
+                })
+                .collect();
+            for event in &obj.events[..live_entries] {
+                if pending.is_empty() {
+                    break;
+                }
+                if let RedisStream::Entry { id, .. } = event {
+                    pending.remove(id);
+                }
+            }
+            can_rewrite = pending.is_empty();
+        }
+        obj.can_rewrite = can_rewrite;
         Ok(obj)
     }
 
-    fn next_integer(inx: &mut usize, elements: &[RedisString]) -> i64 {
-        let ele = &elements[*inx];
-        *inx += 1;
-        String::from(ele.clone()).parse::<i64>().unwrap()
+    fn next_integer(elements: &mut IntoIter<RedisString>) -> anyhow::Result<i64> {
+        let value = String::from_utf8(Self::next(elements)?.bytes).with_context(|| {
+            Error::RedisRdbError("stream listpack integer is not valid UTF-8".into())
+        })?;
+        value
+            .parse::<i64>()
+            .with_context(|| Error::RedisRdbError("invalid integer in stream listpack".into()))
     }
 
-    fn next<'a>(inx: &mut usize, elements: &'a [RedisString]) -> &'a RedisString {
-        let ele = &elements[*inx];
-        *inx += 1;
-        ele
+    fn next(elements: &mut IntoIter<RedisString>) -> anyhow::Result<RedisString> {
+        elements
+            .next()
+            .with_context(|| Error::RedisRdbError("unexpected end of stream listpack".into()))
     }
 }

@@ -9,6 +9,6 @@ pub enum UnitType {
 #[async_trait]
 pub trait Limiter {
     async fn acquire(&self, n: u32) -> anyhow::Result<()>;
-    async fn release(&self, n: u32);
-    async fn get_unit_type(&self) -> UnitType;
+    fn release(&self, n: u32);
+    fn unit_type(&self) -> UnitType;
 }

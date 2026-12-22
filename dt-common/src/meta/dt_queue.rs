@@ -106,12 +106,12 @@ impl DtQueue {
         let item = self.queue.pop()?;
 
         if let Some(enqueue_limiter) = &self.enqueue_limiter {
-            enqueue_limiter.release(&item).await;
+            enqueue_limiter.release(&item);
         }
         let dequeue_result = if let Some(dequeue_limiter) = &self.dequeue_limiter {
             match dequeue_limiter.acquire(&item).await {
                 Ok(()) => {
-                    dequeue_limiter.release(&item).await;
+                    dequeue_limiter.release(&item);
                     Ok(())
                 }
                 Err(error) => Err(DtQueuePopError::DequeueLimiter(error)),

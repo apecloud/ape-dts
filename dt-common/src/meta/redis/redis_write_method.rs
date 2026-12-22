@@ -3,8 +3,9 @@ use std::str::FromStr;
 use crate::error::Error;
 use strum::IntoStaticStr;
 
-#[derive(Clone, IntoStaticStr, Debug)]
+#[derive(Clone, Copy, Debug, Default, IntoStaticStr, PartialEq, Eq)]
 pub enum RedisWriteMethod {
+    #[default]
     #[strum(serialize = "restore")]
     Restore,
 

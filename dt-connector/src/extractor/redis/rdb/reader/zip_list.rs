@@ -5,9 +5,8 @@ use byteorder::{BigEndian, ByteOrder, LittleEndian, ReadBytesExt};
 use dt_common::error::Error;
 use dt_common::meta::redis::redis_object::RedisString;
 
-use crate::extractor::redis::StreamReader;
-
 use super::rdb_reader::RdbReader;
+use crate::extractor::redis::StreamReader;
 
 const ZIP_STR_06B: u8 = 0x00;
 const ZIP_STR_14B: u8 = 0x01;
@@ -21,59 +20,57 @@ const ZIP_INT_24B: u8 = 0xf0;
 const ZIP_INT_32B: u8 = 0xd0;
 const ZIP_INT_64B: u8 = 0xe0;
 
-impl RdbReader<'_> {
-    pub async fn read_zip_list(&mut self) -> anyhow::Result<Vec<RedisString>> {
-        // The general layout of the ziplist is as follows:
-        // <zlbytes> <zltail> <zllen> <entry> <entry> ... <entry> <zlend>
+pub(crate) struct ZipList {
+    reader: Cursor<Vec<u8>>,
+    remaining: Option<u16>,
+}
 
-        let buf = self.read_string().await?;
-        let mut reader = Cursor::new(buf.as_bytes());
+impl ZipList {
+    pub(crate) async fn read(reader: &mut RdbReader<'_>) -> anyhow::Result<Self> {
+        let mut reader = Cursor::new(reader.read_string().await?.bytes);
+        reader.set_position(8);
+        let count = reader.read_u16::<LittleEndian>()?;
+        // 0xffff means the count is unknown. Only 0xff at an entry boundary ends the ziplist.
+        Ok(Self {
+            reader,
+            remaining: (count != u16::MAX).then_some(count),
+        })
+    }
 
-        let _ = reader.read_u32::<LittleEndian>()?; // zlbytes
-        let _ = reader.read_u32::<LittleEndian>()?; // zltail
-
-        let size = reader.read_u16::<LittleEndian>()? as usize;
-        let mut elements = Vec::new();
-        if size == 65535 {
-            // 2^16-1, we need to traverse the entire list to know how many items it holds.
-            loop {
-                let first_byte = reader.read_u8()?;
-                if first_byte == 0xFE {
-                    break;
-                }
-                let ele = Self::read_zip_list_entry(&mut reader, first_byte).await?;
-                elements.push(ele);
+    pub(crate) async fn next_elem(&mut self) -> anyhow::Result<Option<RedisString>> {
+        let prev_len = self.reader.read_u8()?;
+        let is_end = prev_len == 0xff;
+        if let Some(remaining) = &mut self.remaining {
+            if (*remaining == 0) != is_end {
+                bail!(Error::RedisRdbError(
+                    "ziplist end marker does not match declared count".into()
+                ));
             }
-        } else {
-            for _ in 0..size {
-                let first_byte = reader.read_u8()?;
-                let ele = Self::read_zip_list_entry(&mut reader, first_byte).await?;
-                elements.push(ele);
-            }
-
-            let last_byte = reader.read_u8()?;
-            if last_byte != 0xFF {
-                bail! {Error::RedisRdbError(format!(
-                    "invalid zipList lastByte encoding: {}",
-                    last_byte
-                ))}
-            }
+            *remaining = remaining.saturating_sub(1);
         }
-
-        Ok(elements)
+        if is_end {
+            if self.reader.position() != self.reader.get_ref().len() as u64 {
+                bail!(Error::RedisRdbError(
+                    "trailing data after ziplist end marker".into()
+                ));
+            }
+            return Ok(None);
+        }
+        Self::read_zip_list_entry(&mut self.reader, prev_len)
+            .await
+            .map(Some)
     }
 
     async fn read_zip_list_entry(
-        reader: &mut Cursor<&[u8]>,
-        first_byte: u8,
+        reader: &mut Cursor<Vec<u8>>,
+        prev_len: u8,
     ) -> anyhow::Result<RedisString> {
-        // read prevlen
-        if first_byte == 0xFE {
+        if prev_len == 0xFE {
             let _prevlen = reader.read_u32::<LittleEndian>()?;
         }
 
         // read encoding
-        let first_byte = reader.read_bytes(1).await?[0];
+        let first_byte = reader.read_u8()?;
         let first_2_bits = (first_byte & 0xc0) >> 6; // first 2 bits of encoding
         match first_2_bits {
             ZIP_STR_06B => {

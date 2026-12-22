@@ -48,10 +48,6 @@ impl RateLimiter {
         }
     }
 
-    pub fn unit_type(&self) -> UnitType {
-        self.unit_type
-    }
-
     pub fn try_acquire(&self, n: u32) -> anyhow::Result<bool> {
         let Some(n) = NonZeroU32::new(n) else {
             return Ok(true);
@@ -94,9 +90,9 @@ impl Limiter for RateLimiter {
         Ok(())
     }
 
-    async fn release(&self, _n: u32) {}
+    fn release(&self, _n: u32) {}
 
-    async fn get_unit_type(&self) -> UnitType {
+    fn unit_type(&self) -> UnitType {
         self.unit_type
     }
 }

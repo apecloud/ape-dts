@@ -24,6 +24,7 @@ stream。该抽样是源端 Top-N limit，不是 key hash 抽样，也不是随�
 - Standalone snapshot checker target 支持 MySQL、PostgreSQL、MongoDB 和 Redis。
 - Redis 支持差异重试和 `sample_percent`。Redis 校验会拒绝启用 `output_full_row` 或 `output_revise_sql` 的配置。
   源端 module entry 会记录告警并跳过，计入 `summary.log.skip_count`，不影响其他支持类型继续校验。
+- Redis 独立快照校验复用 `[extractor].rdb_split_threshold_mb`（默认 512 MB）。未拆分的 key 沿用完整内容校验。对于拆分的 key，仅校验是否存在、类型、key 的 TTL 和逻辑长度。String 比较解码后的字节数，Hash 比较字段数，List、Set 和 ZSet 比较成员数，Stream 比较未删除的消息数。设为 `0` 时所有可拆分的 key 都仅按长度比较内容，可能漏掉等长的内容、顺序、分数或消息 ID 差异。校验不支持 Hash 字段过期时间。
 - MySQL/PostgreSQL checker target 使用 `parallel_type=rdb_merge`；MongoDB checker target
   使用 `parallel_type=mongo` ; Redis checker target 使用 `parallel_type=redis`。
 - 该形态只做数据校验，不会自动执行结构校验；需要结构校验时请显式运行 standalone

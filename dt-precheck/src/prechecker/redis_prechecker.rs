@@ -14,7 +14,7 @@ use dt_common::{
     config::{
         config_enums::{DbType, ExtractType},
         extractor_config::ExtractorConfig,
-        task_config::TaskConfig,
+        task_config::{TaskConfig, DEFAULT_RDB_SPLIT_THRESHOLD_MB},
     },
     meta::{dt_queue::DtQueue, position::Progress, redis::cluster_node::ClusterNode},
     monitor::{task_monitor::MonitorType, task_monitor_handle::TaskMonitorHandle},
@@ -166,6 +166,7 @@ impl Prechecker for RedisPrechecker {
         };
 
         let mut psyncer = RedisPsyncExtractor {
+            rdb_split_threshold_mb: DEFAULT_RDB_SPLIT_THRESHOLD_MB,
             conn: RedisClient::new(&psync_url, &self.fetcher.connection_auth).await?,
             repl_id: String::new(),
             repl_offset: 0,

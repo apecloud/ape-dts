@@ -71,6 +71,7 @@ pub struct TaskConfig {
 
 pub const DEFAULT_DB_BATCH_SIZE: usize = 100;
 pub const DEFAULT_MAX_CONNECTIONS: u32 = 10;
+pub const DEFAULT_RDB_SPLIT_THRESHOLD_MB: u64 = 512;
 
 // sections
 const GLOBAL: &str = "global";
@@ -617,11 +618,13 @@ impl TaskConfig {
                         connection_auth,
                         repl_port,
                         is_cluster: Self::get_is_cluster_config(loader, EXTRACTOR),
+                        rdb_split_threshold_mb: Self::get_rdb_split_threshold_mb(loader)?,
                     }
                 }
 
                 ExtractType::SnapshotFile => ExtractorConfig::RedisSnapshotFile {
                     file_path: loader.get_required(EXTRACTOR, "file_path"),
+                    rdb_split_threshold_mb: Self::get_rdb_split_threshold_mb(loader)?,
                 },
 
                 ExtractType::Scan => ExtractorConfig::RedisScan {
@@ -658,6 +661,7 @@ impl TaskConfig {
                         heartbeat_interval_secs,
                         heartbeat_key: loader.get_optional(EXTRACTOR, "heartbeat_key"),
                         is_cluster: Self::get_is_cluster_config(loader, EXTRACTOR),
+                        rdb_split_threshold_mb: Self::get_rdb_split_threshold_mb(loader)?,
                     }
                 }
 
@@ -1347,6 +1351,19 @@ impl TaskConfig {
         Ok(Some(config))
     }
 
+    fn get_rdb_split_threshold_mb(loader: &IniLoader) -> anyhow::Result<u64> {
+        let value = loader.get_optional::<String>(EXTRACTOR, "rdb_split_threshold_mb");
+        if value.is_empty() {
+            return Ok(DEFAULT_RDB_SPLIT_THRESHOLD_MB);
+        }
+        value.parse().map_err(|_| {
+            Error::ConfigError(
+                "[extractor].rdb_split_threshold_mb must be a nonnegative integer".into(),
+            )
+            .into()
+        })
+    }
+
     fn get_is_cluster_config(loader: &IniLoader, section: &str) -> Option<bool> {
         let key = "is_cluster";
         match loader.ini.get(section, key) {
@@ -1387,6 +1404,7 @@ mod tests {
     use crate::config::parallelizer_config::{
         ChunkPartitionerRebalanceCost, ChunkPartitionerRebalanceStrategy,
     };
+    use crate::meta::redis::redis_write_method::RedisWriteMethod::{Restore, Rewrite};
     use crate::runtime_trace::{TaskSummaryMode, TraceOutputFormat};
 
     use super::{
@@ -1488,6 +1506,72 @@ parallel_type={parallel_type}
         }
         let inline = ini.replace("sink_type=check", "sink_type=write");
         assert!(load_temp_task_config(&inline).is_err());
+    }
+
+    #[test]
+    fn redis_rdb_split_threshold() {
+        let ini = r#"[extractor]
+db_type=redis
+extract_type=snapshot
+url=redis://127.0.0.1:6379
+file_path=dump.rdb
+
+[parallelizer]
+parallel_type=snapshot
+
+[sinker]
+db_type=redis
+sink_type=write
+url=redis://127.0.0.1:6380
+"#;
+        for (extract_type, mb, method, expected) in [
+            ("snapshot", "", "", Some((Restore, 512))),
+            ("snapshot", "", "rewrite", Some((Rewrite, 512))),
+            ("snapshot", "10", "write", Some((Restore, 10))),
+            ("snapshot", "10", "restore", Some((Restore, 10))),
+            ("snapshot_file", "20", "rewrite", Some((Rewrite, 20))),
+            ("snapshot_file", "0", "", Some((Restore, 0))),
+            ("snapshot_and_cdc", "20", "restore", Some((Restore, 20))),
+            ("snapshot_and_cdc", "10", "rewrite", Some((Rewrite, 10))),
+            ("cdc", "-1", "rewrite", None),
+        ] {
+            let mut config = ini.replace(
+                "extract_type=snapshot",
+                &format!("extract_type={extract_type}"),
+            );
+            if !mb.is_empty() {
+                config = config.replace(
+                    "[extractor]",
+                    &format!("[extractor]\nrdb_split_threshold_mb={mb}"),
+                );
+            }
+            if !method.is_empty() {
+                config.push_str(&format!("method={method}"));
+            }
+            let config = load_temp_task_config(&config).unwrap();
+            let threshold = match config.extractor {
+                ExtractorConfig::RedisSnapshot {
+                    rdb_split_threshold_mb,
+                    ..
+                }
+                | ExtractorConfig::RedisSnapshotFile {
+                    rdb_split_threshold_mb,
+                    ..
+                }
+                | ExtractorConfig::RedisSnapshotAndCdc {
+                    rdb_split_threshold_mb,
+                    ..
+                } => Some(rdb_split_threshold_mb),
+                ExtractorConfig::RedisCdc { .. } => None,
+                _ => panic!("unexpected extractor for {extract_type}"),
+            };
+            let SinkerConfig::Redis { method, .. } = config.sinker else {
+                panic!("expected Redis sinker");
+            };
+            assert_eq!(threshold.map(|mb| (method, mb)), expected, "{extract_type}");
+        }
+        let invalid = ini.replace("[extractor]", "[extractor]\nrdb_split_threshold_mb=-1");
+        assert!(load_temp_task_config(&invalid).is_err());
     }
 
     #[test]
