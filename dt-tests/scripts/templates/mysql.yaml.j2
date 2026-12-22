@@ -1,0 +1,68 @@
+{% set admin = accounts.get("admin", {}) %}
+{% set password = admin.password | default("123456") %}
+{{ name }}:
+  image: {{ image | tojson }}
+{% if version == "5.7" %}
+  # MySQL 5.7 sizes its file descriptor table from the container's nofile limit.
+  ulimits:
+    nofile: 65536
+{% endif %}
+  ports:
+    - "{{ ports.mysql }}:3306"
+  environment:
+    MYSQL_ROOT_PASSWORD: {{ password | compose if admin or tls else 123456 }}
+    MYSQL_DATABASE: test_db
+{% if accounts.user is defined %}
+    MYSQL_USER: {{ accounts.user.username | compose }}
+    MYSQL_PASSWORD: {{ accounts.user.password | compose }}
+{% endif %}
+
+{% if tls %}
+{% set init_user = "cdc-user" if cdc | default(false) else "test-users" %}
+  entrypoint: ["bash", "/usr/local/bin/start-mysql-server-tls.sh"]
+  volumes:
+    - ./docker/tls:/tls:ro
+    - ./docker/mysql/start-mysql-server-tls.sh:/usr/local/bin/start-mysql-server-tls.sh:ro
+    - ./docker/mysql/20-create-mysql-{{ init_user }}-tls.sql:/docker-entrypoint-initdb.d/20-create-test-users-tls.sql:ro
+{% if server_id is defined %}
+  command:
+    - --server-id={{ server_id }}
+{% endif %}
+
+  healthcheck:
+{% if admin %}
+    test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysql -h 127.0.0.1 -uroot -e 'SELECT 1'"]
+{% else %}
+    test: ["CMD-SHELL", "mysql -h 127.0.0.1 -uroot -p123456 -e 'SELECT 1'"]
+{% endif %}
+    timeout: 5s
+    retries: 24
+    start_period: 20s
+    interval: 5s
+
+{% else %}
+{% set default_charset = "utf8" if version == "5.7" else "utf8mb3" %}
+  container_name: {{ name }}-it
+  command:
+    - mysqld
+    - --server-id={{ server_id | default(1) }}
+    - --log-bin=mysql-bin
+    - --binlog-format=ROW
+{% if gtid | default(true) %}
+    - --gtid-mode=ON
+    - --enforce-gtid-consistency=ON
+    - --log-slave-updates=ON
+{% endif %}
+    - --character-set-server={{ charset | default(default_charset) }}
+    - --collation-server={{ collation | default(default_charset ~ "_general_ci") }}
+{% if version == "5.7" %}
+    - --max-allowed-packet=64M
+{% endif %}
+
+  healthcheck:
+    test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u", "root", {{ ("-p" ~ password) | compose }}]
+    timeout: 5s
+    retries: 5
+    start_period: 20s
+    interval: 5s
+{% endif %}

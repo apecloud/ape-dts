@@ -1,0 +1,15 @@
+{{ name }}:
+  image: {{ image | tojson }}
+  container_name: {{ name }}-it
+  ports:
+    - "{{ ports.mysql }}:9030"
+    - "{{ ports.http }}:8030"
+    - "{{ ports.be }}:8040"
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - mysql -h 127.0.0.1 -P 9030 -u root -e 'SELECT 1' >/dev/null 2>&1
+    timeout: 5s
+    retries: 20
+    start_period: 30s
+    interval: 5s

@@ -1,0 +1,8 @@
+{{ name }}:
+  image: {{ image | tojson }}
+  container_name: {{ name }}-it
+  command:
+    - sleep
+    - infinity
+  stdin_open: true
+  tty: true
