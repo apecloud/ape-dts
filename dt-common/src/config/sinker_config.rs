@@ -5,6 +5,7 @@ use crate::config::{
     limiter_config::RateLimiterConfig,
     task_config::APE_DTS,
 };
+use crate::meta::redis::redis_write_method::RedisWriteMethod;
 
 pub const DEFAULT_REDIS_TTL_TOLERANCE_MS: u64 = 10000;
 
@@ -72,7 +73,7 @@ pub enum SinkerConfig {
         url: String,
         connection_auth: ConnectionAuthConfig,
         batch_size: usize,
-        method: String,
+        method: RedisWriteMethod,
         is_cluster: Option<bool>,
         ttl_tolerance_ms: u64,
     },

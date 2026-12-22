@@ -32,4 +32,15 @@ mod test {
         )
         .await;
     }
+
+    #[tokio::test]
+    #[serial]
+    async fn snapshot_and_cdc_rewrite_test() {
+        TestBase::run_redis_cdc_test(
+            "redis_to_redis/snapshot_and_cdc/7_0/rewrite_test",
+            2000,
+            3000,
+        )
+        .await;
+    }
 }

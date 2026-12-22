@@ -5,9 +5,8 @@ use byteorder::{LittleEndian, ReadBytesExt};
 use dt_common::error::Error;
 use dt_common::meta::redis::redis_object::RedisString;
 
-use crate::extractor::redis::StreamReader;
-
 use super::rdb_reader::RdbReader;
+use crate::extractor::redis::StreamReader;
 
 const LP_ENCODING_7BIT_UINT_MASK: u8 = 0x80; // 10000000
 const LP_ENCODING_7BIT_UINT: u8 = 0x00; // 00000000
@@ -38,35 +37,66 @@ const LP_ENCODING_32BIT_STR: u8 = 0xF0; // 11110000
 
 impl RdbReader<'_> {
     pub async fn read_list_pack(&mut self) -> anyhow::Result<Vec<RedisString>> {
-        let buf = self.read_string().await?;
-        let mut reader = Cursor::new(buf.as_bytes());
-
-        let _all_bytes = reader.read_u32::<LittleEndian>()?; // discard the number of bytes
-        let size = reader.read_u16::<LittleEndian>()?;
-
+        let mut pack = ListPack::read(self).await?;
         let mut elements = Vec::new();
-        for _ in 0..size {
-            let ele = Self::read_listpack_entry(&mut reader).await?;
-            elements.push(ele);
-        }
-
-        let last_byte = reader.read_u8()?;
-        if last_byte != 0xFF {
-            bail! {Error::RedisRdbError(
-                "read_listpack: last byte is not 0xFF".into(),
-            )};
+        while let Some(element) = pack.next_elem().await? {
+            elements.push(element);
         }
         Ok(elements)
     }
+}
+
+pub(crate) struct ListPack {
+    reader: Cursor<Vec<u8>>,
+    remaining: Option<u16>,
+}
+
+impl ListPack {
+    pub(crate) async fn read(reader: &mut RdbReader<'_>) -> anyhow::Result<Self> {
+        let mut reader = Cursor::new(reader.read_string().await?.bytes);
+        reader.set_position(4);
+        let count = reader.read_u16::<LittleEndian>()?;
+        // 0xffff means the count is unknown. Only 0xff at an entry boundary ends the listpack.
+        Ok(Self {
+            reader,
+            remaining: (count != u16::MAX).then_some(count),
+        })
+    }
+
+    pub(crate) async fn next_elem(&mut self) -> anyhow::Result<Option<RedisString>> {
+        let first_byte = self.reader.read_u8()?;
+        let is_end = first_byte == 0xff;
+        if let Some(remaining) = &mut self.remaining {
+            if (*remaining == 0) != is_end {
+                bail!(Error::RedisRdbError(
+                    "listpack end marker does not match declared count".into()
+                ));
+            }
+            *remaining = remaining.saturating_sub(1);
+        }
+        if is_end {
+            if self.reader.position() != self.reader.get_ref().len() as u64 {
+                bail!(Error::RedisRdbError(
+                    "trailing data after listpack end marker".into()
+                ));
+            }
+            return Ok(None);
+        }
+        Self::read_listpack_entry(&mut self.reader, first_byte)
+            .await
+            .map(Some)
+    }
 
     // https://github.com/redis/redis/blob/unstable/src/listpack.c lpGetWithSize
-    async fn read_listpack_entry(reader: &mut Cursor<&[u8]>) -> anyhow::Result<RedisString> {
+    async fn read_listpack_entry(
+        reader: &mut Cursor<Vec<u8>>,
+        first_byte: u8,
+    ) -> anyhow::Result<RedisString> {
         let mut val: i64;
         let mut uval: u64;
         let negstart: u64;
         let negmax: u64;
 
-        let first_byte = reader.read_u8()?;
         if (first_byte & LP_ENCODING_7BIT_UINT_MASK) == LP_ENCODING_7BIT_UINT {
             // 7bit uint
             uval = u64::from(first_byte & 0x7f); // 0x7f is 01111111

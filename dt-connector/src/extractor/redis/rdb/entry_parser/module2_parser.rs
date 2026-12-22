@@ -3,7 +3,13 @@ use dt_common::error::Error;
 use dt_common::log_info;
 use dt_common::meta::redis::redis_object::{ModuleObject, RedisString};
 
-use crate::extractor::redis::rdb::reader::rdb_reader::RdbReader;
+use crate::extractor::redis::rdb::{
+    rdb_types::{
+        RDB_MODULE_OPCODE_DOUBLE, RDB_MODULE_OPCODE_EOF, RDB_MODULE_OPCODE_FLOAT,
+        RDB_MODULE_OPCODE_SINT, RDB_MODULE_OPCODE_STRING, RDB_MODULE_OPCODE_UINT, RDB_TYPE_MODULE,
+    },
+    reader::RdbReader,
+};
 
 pub struct ModuleParser {}
 
@@ -16,10 +22,10 @@ impl ModuleParser {
         key: RedisString,
         type_byte: u8,
     ) -> anyhow::Result<ModuleObject> {
-        if type_byte == super::RDB_TYPE_MODULE {
+        if type_byte == RDB_TYPE_MODULE {
             bail! {Error::RedisRdbError(format!(
                 "module type with version 1 is not supported, key=[{}]",
-                String::from(key)
+                key
             ))}
         }
 
@@ -41,23 +47,23 @@ impl ModuleParser {
             name_list[i] = name_char_set[(module_id & 63) as usize] as u8;
             module_id >>= 6;
         }
-        String::from_utf8(name_list).unwrap()
+        String::from_utf8_lossy(&name_list).into_owned()
     }
 
     async fn skip_module_data(reader: &mut RdbReader<'_>) -> anyhow::Result<()> {
         let mut opcode = reader.read_length().await?;
-        while opcode != 0 {
+        while opcode != RDB_MODULE_OPCODE_EOF {
             match opcode {
-                1 | 2 => {
+                RDB_MODULE_OPCODE_SINT | RDB_MODULE_OPCODE_UINT => {
                     reader.read_length().await?;
                 }
-                3 => {
+                RDB_MODULE_OPCODE_FLOAT => {
                     reader.read_float().await?;
                 }
-                4 => {
+                RDB_MODULE_OPCODE_DOUBLE => {
                     reader.read_double().await?;
                 }
-                5 => {
+                RDB_MODULE_OPCODE_STRING => {
                     reader.read_string().await?;
                 }
                 _ => {

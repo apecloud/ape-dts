@@ -1,88 +1,66 @@
-use anyhow::bail;
+use anyhow::{bail, Context};
 use dt_common::error::Error;
-use dt_common::meta::redis::redis_object::{RedisString, ZSetEntry, ZsetObject};
+use dt_common::meta::redis::redis_object::{RedisString, ZSetEntry};
 
-use crate::extractor::redis::rdb::reader::rdb_reader::RdbReader;
+use super::ElementParser;
+use crate::extractor::redis::rdb::{
+    rdb_types::{RDB_TYPE_ZSET, RDB_TYPE_ZSET_2, RDB_TYPE_ZSET_LISTPACK, RDB_TYPE_ZSET_ZIPLIST},
+    reader::{PackedElements, RdbReader},
+};
 
-pub struct ZsetParser {}
+pub(crate) enum ZsetParser {
+    Members { remaining: u64, binary_score: bool },
+    Packed(PackedElements),
+}
 
 impl ZsetParser {
-    pub async fn load_from_buffer(
-        reader: &mut RdbReader<'_>,
-        key: RedisString,
-        type_byte: u8,
-    ) -> anyhow::Result<ZsetObject> {
-        let mut obj = ZsetObject::new();
-        obj.key = key;
-
+    pub(crate) async fn new(reader: &mut RdbReader<'_>, type_byte: u8) -> anyhow::Result<Self> {
         match type_byte {
-            super::RDB_TYPE_ZSET => Self::read_zset(&mut obj, reader, false).await?,
-            super::RDB_TYPE_ZSET_2 => Self::read_zset(&mut obj, reader, true).await?,
-            super::RDB_TYPE_ZSET_ZIPLIST => Self::read_zset_zip_list(&mut obj, reader).await?,
-            super::RDB_TYPE_ZSET_LISTPACK => Self::read_zset_list_pack(&mut obj, reader).await?,
-            _ => {
-                bail! {Error::RedisRdbError(format!(
-                    "unknown zset type. type_byte=[{}]",
-                    type_byte
-                ))}
+            RDB_TYPE_ZSET | RDB_TYPE_ZSET_2 => Ok(Self::Members {
+                remaining: reader.read_length().await?,
+                binary_score: type_byte == RDB_TYPE_ZSET_2,
+            }),
+            RDB_TYPE_ZSET_ZIPLIST => Ok(Self::Packed(PackedElements::ziplist(reader).await?)),
+            RDB_TYPE_ZSET_LISTPACK => Ok(Self::Packed(PackedElements::listpack(reader).await?)),
+            _ => bail!(Error::RedisRdbError(format!(
+                "unknown zset type {type_byte}"
+            ))),
+        }
+    }
+}
+
+impl ElementParser for ZsetParser {
+    type Elem = ZSetEntry;
+
+    async fn next_elem(&mut self, reader: &mut RdbReader<'_>) -> anyhow::Result<Option<ZSetEntry>> {
+        match self {
+            Self::Members { remaining: 0, .. } => Ok(None),
+            Self::Members {
+                remaining,
+                binary_score,
+            } => {
+                *remaining -= 1;
+                let member = reader.read_string().await?;
+                let score = if *binary_score {
+                    reader.read_double().await?
+                } else {
+                    reader.read_float().await?
+                };
+                Ok(Some(ZSetEntry {
+                    member,
+                    score: RedisString::from(score.to_string()),
+                }))
+            }
+            Self::Packed(pack) => {
+                let Some(member) = pack.next_elem().await? else {
+                    return Ok(None);
+                };
+                let score = pack
+                    .next_elem()
+                    .await?
+                    .with_context(|| Error::RedisRdbError("missing score in packed zset".into()))?;
+                Ok(Some(ZSetEntry { member, score }))
             }
         }
-        Ok(obj)
-    }
-
-    async fn read_zset(
-        obj: &mut ZsetObject,
-        reader: &mut RdbReader<'_>,
-        is_zset_2: bool,
-    ) -> anyhow::Result<()> {
-        let size = reader.read_length().await?;
-        for _ in 0..size {
-            let member = reader.read_string().await?;
-            let score = if is_zset_2 {
-                reader.read_double().await?.to_string()
-            } else {
-                reader.read_float().await?.to_string()
-            };
-
-            let entry = ZSetEntry {
-                member,
-                score: RedisString::from(score),
-            };
-            obj.elements.push(entry);
-        }
-        Ok(())
-    }
-
-    async fn read_zset_zip_list(
-        obj: &mut ZsetObject,
-        reader: &mut RdbReader<'_>,
-    ) -> anyhow::Result<()> {
-        let list = reader.read_zip_list().await?;
-        Self::parse_zset_result(obj, list)
-    }
-
-    async fn read_zset_list_pack(
-        obj: &mut ZsetObject,
-        reader: &mut RdbReader<'_>,
-    ) -> anyhow::Result<()> {
-        let list = reader.read_list_pack().await?;
-        Self::parse_zset_result(obj, list)
-    }
-
-    fn parse_zset_result(obj: &mut ZsetObject, list: Vec<RedisString>) -> anyhow::Result<()> {
-        let size = list.len();
-        if size % 2 != 0 {
-            bail! {Error::RedisRdbError(format!(
-                "zset list pack size is not even. size=[{}]",
-                size
-            ))}
-        }
-
-        for i in (0..size).step_by(2) {
-            let member = list[i].clone();
-            let score = list[i + 1].clone();
-            obj.elements.push(ZSetEntry { member, score });
-        }
-        Ok(())
     }
 }

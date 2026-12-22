@@ -26,7 +26,7 @@ impl RedisRespReader {
         let len = res.len();
         self.read_len += len;
 
-        if len <= 1 {
+        if len == 0 || res == b"\n" {
             return Ok(Value::Nil);
         }
         if len < 3 {
@@ -100,4 +100,26 @@ fn is_crlf(a: u8, b: u8) -> bool {
 fn parse_integer(bytes: &[u8]) -> anyhow::Result<i64> {
     let str = String::from_utf8(bytes.to_vec())?;
     Ok(str.parse::<i64>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use async_std::io::Cursor;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn psync_keepalive_is_distinct_from_eof_and_null_bulk() {
+        let mut reader = BufReader::new(Cursor::new(b"\n+FULLRESYNC abc 0\r\n$-1\r\n"));
+        for (value, len) in [
+            (Value::Nil, 1),
+            (Value::Status("FULLRESYNC abc 0".to_owned()), 19),
+            (Value::Nil, 5),
+            (Value::Nil, 0),
+        ] {
+            let mut resp = RedisRespReader { read_len: 0 };
+            assert_eq!(resp.decode(&mut reader).await.unwrap(), value);
+            assert_eq!(resp.read_len, len);
+        }
+    }
 }

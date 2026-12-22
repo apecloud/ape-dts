@@ -17,7 +17,7 @@ pub trait StreamReader {
 }
 
 #[async_trait]
-impl StreamReader for Cursor<&[u8]> {
+impl<T: AsRef<[u8]> + Send> StreamReader for Cursor<T> {
     async fn read_bytes(&mut self, size: usize) -> anyhow::Result<Vec<u8>> {
         let mut buf = vec![0; size];
         self.read_exact(&mut buf)?;

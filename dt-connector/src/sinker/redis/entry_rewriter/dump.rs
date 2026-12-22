@@ -1,12 +1,22 @@
-use anyhow::{bail, Context};
-use dt_common::error::Error;
-use dt_common::log_info;
-use dt_common::meta::redis::{
-    redis_entry::RedisEntry,
-    redis_object::{
-        HashObject, ListObject, ModuleObject, RedisCmd, SetObject, StringObject, ZsetObject,
-    },
-};
+use dt_common::meta::redis::rdb_value::DUMP_OVERHEAD;
+
+pub(super) fn create_value_dump(type_byte: u8, mut buf: Vec<u8>) -> Vec<u8> {
+    buf.reserve_exact(DUMP_OVERHEAD);
+    buf.insert(0, type_byte);
+    buf.extend_from_slice(&6u16.to_le_bytes());
+    let sum64 = calc_crc64(&buf);
+    buf.extend_from_slice(&sum64.to_le_bytes());
+    buf
+}
+
+fn calc_crc64(p: &[u8]) -> u64 {
+    let mut crc: u64 = 0;
+    for b in p {
+        let inx = (crc as u8) ^ *b;
+        crc = CRC64_TABLE[inx as usize] ^ (crc >> 8);
+    }
+    crc
+}
 
 const CRC64_TABLE: [u64; 256] = [
     0x0000000000000000,
@@ -266,151 +276,3 @@ const CRC64_TABLE: [u64; 256] = [
     0x536fa08fdfd90e51,
     0x29b7d047efec8728,
 ];
-
-pub struct EntryRewriter {}
-
-impl EntryRewriter {
-    pub fn rewrite_hash(obj: &mut HashObject) -> anyhow::Result<Vec<RedisCmd>> {
-        let mut cmds = vec![];
-        for (k, v) in &obj.value {
-            let (value, expire) = v;
-            let mut cmd = RedisCmd::new();
-            cmd.add_str_arg("hset");
-            cmd.add_redis_arg(&obj.key);
-            cmd.add_redis_arg(k);
-            cmd.add_redis_arg(value);
-            cmds.push(cmd);
-            if let Some(expire) = expire {
-                let mut expire_cmd = RedisCmd::new();
-                expire_cmd.add_str_arg("hpexpireat");
-                expire_cmd.add_redis_arg(&obj.key);
-                expire_cmd.add_str_arg(&expire.to_string());
-                expire_cmd.add_str_arg("fields");
-                expire_cmd.add_str_arg("1");
-                expire_cmd.add_redis_arg(k);
-                cmds.push(expire_cmd);
-            }
-        }
-        Ok(cmds)
-    }
-
-    pub fn rewrite_list(obj: &mut ListObject) -> anyhow::Result<Vec<RedisCmd>> {
-        let mut cmds = vec![];
-        for ele in &obj.elements {
-            let mut cmd = RedisCmd::new();
-            cmd.add_str_arg("rpush");
-            cmd.add_redis_arg(&obj.key);
-            cmd.add_redis_arg(ele);
-            cmds.push(cmd);
-        }
-        Ok(cmds)
-    }
-
-    pub fn rewrite_module(_obj: &mut ModuleObject) -> anyhow::Result<Vec<RedisCmd>> {
-        bail! {Error::RedisRdbError(
-            "module rewrite not implemented".into(),
-        )}
-    }
-
-    pub fn rewrite_set(obj: &mut SetObject) -> anyhow::Result<Vec<RedisCmd>> {
-        let mut cmds = vec![];
-        for ele in &obj.elements {
-            let mut cmd = RedisCmd::new();
-            cmd.add_str_arg("sadd");
-            cmd.add_redis_arg(&obj.key);
-            cmd.add_redis_arg(ele);
-            cmds.push(cmd);
-        }
-        Ok(cmds)
-    }
-
-    pub fn rewrite_string(obj: &mut StringObject) -> anyhow::Result<Vec<RedisCmd>> {
-        let mut cmd = RedisCmd::new();
-        cmd.add_str_arg("set");
-        cmd.add_redis_arg(&obj.key);
-        cmd.add_redis_arg(&obj.value);
-        Ok(vec![cmd])
-    }
-
-    pub fn rewrite_zset(obj: &mut ZsetObject) -> anyhow::Result<Vec<RedisCmd>> {
-        let mut cmds = vec![];
-        for ele in obj.elements.iter() {
-            let mut cmd = RedisCmd::new();
-            cmd.add_str_arg("zadd");
-            cmd.add_redis_arg(&obj.key);
-            cmd.add_redis_arg(&ele.score);
-            cmd.add_redis_arg(&ele.member);
-            cmds.push(cmd);
-        }
-        Ok(cmds)
-    }
-
-    pub fn rewrite_as_restore(entry: &RedisEntry, version: f32) -> anyhow::Result<RedisCmd> {
-        let value = Self::create_value_dump(entry.value_type_byte, &entry.raw_bytes);
-        let mut cmd = RedisCmd::new();
-        cmd.add_str_arg("restore");
-        cmd.add_redis_arg(&entry.key);
-        cmd.add_str_arg("0");
-        cmd.restore_expire_at_ms = entry.expire_at_ms;
-        cmd.add_arg(value);
-        if version >= 3.0 {
-            cmd.add_str_arg("replace");
-        }
-        Ok(cmd)
-    }
-
-    /// Resolve only RDB RESTORE deadlines; incrementally replicated commands stay unchanged.
-    pub fn prepare_restore_ttl(cmd: &mut RedisCmd, now_ms: i64) -> anyhow::Result<bool> {
-        let Some(deadline) = cmd.restore_expire_at_ms else {
-            return Ok(true);
-        };
-        let remaining = deadline.saturating_sub(now_ms);
-        if remaining <= 0 {
-            let key = cmd
-                .args
-                .get(1)
-                .context("Redis RESTORE command has no key")?;
-            log_info!(
-                "skip expired Redis RESTORE: key_hex={}, expire_at_ms={}, now_ms={}",
-                hex::encode(key),
-                deadline,
-                now_ms
-            );
-            return Ok(false);
-        }
-        *cmd.args
-            .get_mut(2)
-            .context("Redis RESTORE command has no TTL")? = remaining.to_string().into_bytes();
-        Ok(true)
-    }
-
-    pub fn rewrite_expire(entry: &RedisEntry) -> anyhow::Result<Option<RedisCmd>> {
-        if entry.expire_ms == 0 {
-            return Ok(None);
-        }
-        let mut cmd = RedisCmd::new();
-        cmd.add_str_arg("pexpire");
-        cmd.add_redis_arg(&entry.key);
-        cmd.add_str_arg(&entry.expire_ms.to_string());
-        Ok(Some(cmd))
-    }
-
-    fn create_value_dump(type_byte: u8, val: &[u8]) -> Vec<u8> {
-        let mut buf: Vec<u8> = Vec::new();
-        buf.push(type_byte);
-        buf.extend_from_slice(val);
-        buf.extend_from_slice(&6u16.to_le_bytes());
-        let sum64 = Self::calc_crc64(&buf);
-        buf.extend_from_slice(&sum64.to_le_bytes());
-        buf
-    }
-
-    fn calc_crc64(p: &[u8]) -> u64 {
-        let mut crc: u64 = 0;
-        for b in p {
-            let inx = (crc as u8) ^ *b;
-            crc = CRC64_TABLE[inx as usize] ^ (crc >> 8);
-        }
-        crc
-    }
-}

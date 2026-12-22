@@ -2168,6 +2168,25 @@ impl CmdConstants {
         ]
     },
     {
+        "name":"HPEXPIREAT",
+        "group":"HASH",
+        "key_spec":[
+            {
+                "begin_search_type":"index",
+                "begin_search_index":1,
+                "begin_search_keyword":"",
+                "begin_search_start_from":0,
+                "find_keys_type":"range",
+                "find_keys_range_last_key":0,
+                "find_keys_range_key_step":1,
+                "find_keys_range_limit":0,
+                "find_keys_keynum_index":0,
+                "find_keys_keynum_first_key":0,
+                "find_keys_keynum_key_step":0
+            }
+        ]
+    },
+    {
         "name":"HSET",
         "group":"HASH",
         "key_spec":[

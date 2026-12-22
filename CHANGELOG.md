@@ -7,6 +7,16 @@ Versions follow the project-specific numbering scheme described in the 2.0.27 re
 
 ---
 
+## [Unreleased]
+
+### Added
+
+#### Redis
+
+- [[653]](https://github.com/apecloud/ape-dts/pull/653) - split supported Redis snapshot keys when their DUMP size reaches `[extractor].rdb_split_threshold_mb` (default 512 MB). To split all supported keys, set the threshold to `0`. For writes, the legacy setting `[sinker].method=rewrite` forces the threshold to `0`. Standalone snapshot checks compare split values by logical length and may miss equal-length differences.
+
+---
+
 ## [2.0.27] - 2026-12-04
 
 Maintenance release based on `release-2.0.26`. Versions now use Cargo-compatible `<super_major_version>.<major_version>.<minor_version>` numbering: `2.0.27` for a minor update, `2.1.xx` for substantial new features, and `3.0.xx` for major architectural changes.
