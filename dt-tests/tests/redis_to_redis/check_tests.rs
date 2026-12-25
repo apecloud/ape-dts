@@ -18,6 +18,17 @@ mod test {
 
     #[tokio::test]
     #[serial]
+    async fn standalone_check_key_filter_test() {
+        RedisCheckTestRunner::new("redis_to_redis/check/key_filter_test")
+            .await
+            .unwrap()
+            .run()
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn standalone_check_empty_source_test() {
         RedisCheckTestRunner::new("redis_to_redis/check/empty_source_test")
             .await

@@ -74,24 +74,22 @@ impl RedisClusterConnection {
         self.node_conn_map.iter_mut().map(|i| i.1).collect()
     }
 
-    pub fn get_node_conns_by_cmd<'a>(&'a mut self, args: &[String]) -> Vec<&'a mut Connection> {
+    pub fn get_node_conns_by_cmd<'a>(&'a mut self, args: &[Vec<u8>]) -> Vec<&'a mut Connection> {
         if self.slot_node_map.is_empty() {
             return vec![self.get_default_conn()];
         }
 
-        let (_cmd_name, _group, keys, _keys_indexes) =
-            self.key_parser.parse_key_from_argv(args).unwrap();
-        if keys.is_empty() {
+        let (_, _, key_indexes) = self.key_parser.parse_key_from_argv(args).unwrap();
+        if key_indexes.is_empty() {
             // some cmd has no key, and should be executed in all nodes, example: SWAPDB 0 1
             let conns: Vec<&mut Connection> = self.node_conn_map.iter_mut().map(|i| i.1).collect();
             conns
         } else {
             let mut nodes = HashSet::new();
-            for key in keys.iter() {
-                let slot = KeyParser::calc_slot(key.as_bytes());
+            for index in key_indexes {
+                let slot = KeyParser::calc_slot(&args[index]);
                 nodes.insert(self.slot_node_map.get(&slot).unwrap().to_string());
             }
-            println!("get redis nodes: {:?} by keys: {:?}", nodes, keys);
 
             let mut conns = Vec::new();
             for (node, conn) in self.node_conn_map.iter_mut() {

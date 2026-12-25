@@ -179,7 +179,7 @@ impl RedisTestUtil {
         CmdEncoder::encode(&redis_cmd)
     }
 
-    fn get_cmd_args(&self, cmd: &str) -> Vec<String> {
+    fn get_cmd_args(&self, cmd: &str) -> Vec<Vec<u8>> {
         let tokens = ConfigTokenParser::parse(
             cmd,
             &DELIMITERS,
@@ -188,7 +188,7 @@ impl RedisTestUtil {
         let mut args = Vec::new();
         for token in tokens.iter() {
             let arg = SqlUtil::unescape(token, &self.escape_pairs[0]);
-            args.push(arg);
+            args.push(arg.into_bytes());
         }
         args
     }
