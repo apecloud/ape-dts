@@ -239,8 +239,7 @@ pub struct RedisCmd {
     pub args: Vec<Vec<u8>>,
     pub name: String,
     pub group: String,
-    pub keys: Vec<String>,
-    pub key_indexes: Vec<usize>,
+    key_indexes: Vec<usize>,
     pub restore_expire_at_ms: Option<i64>,
 }
 
@@ -309,13 +308,21 @@ impl RedisCmd {
     }
 
     pub fn parse_keys(&mut self, key_parser: &KeyParser) -> anyhow::Result<()> {
-        let args = self.args_to_string();
-        let (cmd_name, group, keys, keys_indexes) = key_parser.parse_key_from_argv(&args)?;
+        if !self.key_indexes.is_empty() {
+            return Ok(());
+        }
+        let (cmd_name, group, keys_indexes) = key_parser.parse_key_from_argv(&self.args)?;
         self.name = cmd_name;
         self.group = group;
-        self.keys = keys;
         self.key_indexes = keys_indexes;
         Ok(())
+    }
+
+    // The parser validates each index against the original command arguments.
+    pub fn keys(&self) -> impl Iterator<Item = &[u8]> {
+        self.key_indexes
+            .iter()
+            .map(|&index| self.args[index].as_slice())
     }
 }
 

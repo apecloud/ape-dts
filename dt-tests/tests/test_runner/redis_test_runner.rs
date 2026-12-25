@@ -1,4 +1,6 @@
-use anyhow::bail;
+use std::time::Duration;
+
+use anyhow::{bail, Context};
 use dt_common::rid;
 use dt_common::router::DtRouter;
 use dt_common::{
@@ -18,6 +20,7 @@ use dt_common::{
     },
 };
 use redis::Value;
+use tokio::time::timeout;
 
 use super::{
     base_test_runner::{BaseTestRunner, SqlLoadStrategy},
@@ -152,6 +155,7 @@ impl RedisTestRunner {
 
         self.execute_test_sqls()?;
         self.base.start_task().await?;
+        self.execute_target_test_sqls();
         self.compare_all_data()
     }
 
@@ -169,9 +173,45 @@ impl RedisTestRunner {
 
         self.execute_test_sqls()?;
         TimeUtil::sleep_millis(parse_millis).await;
+        self.execute_target_test_sqls();
         self.compare_all_data()?;
 
         self.base.abort_task(&task).await
+    }
+
+    pub async fn run_cdc_error_test(&mut self, expected: &str) -> anyhow::Result<()> {
+        self.execute_prepare_sqls()?;
+        let file = self.base.task_config_file.clone();
+        // Keep the task Result so a panic or a timeout cannot satisfy the expected failure.
+        let task = BaseTestRunner::start_task_with_config_file(&file);
+        let writes = async {
+            loop {
+                let info: String = redis::cmd("INFO")
+                    .arg("replication")
+                    .query(self.src_conn.get_default_conn())?;
+                if info
+                    .lines()
+                    .any(|line| line.starts_with("slave") && line.contains("state=online"))
+                {
+                    break;
+                }
+                TimeUtil::sleep_millis(50).await;
+            }
+            self.execute_test_sqls()
+        };
+        let (result, writes) = timeout(Duration::from_secs(20), async {
+            tokio::join!(task, writes)
+        })
+        .await
+        .context("timed out waiting for Redis CDC failure")?;
+        writes?;
+        let error = result.expect_err("Redis CDC must reject the command");
+        assert!(
+            format!("{error:#}").contains(expected),
+            "expected {expected}, got {error:#}"
+        );
+        self.execute_target_test_sqls();
+        Ok(())
     }
 
     pub async fn run_heartbeat_test(
@@ -366,7 +406,7 @@ impl RedisTestRunner {
             };
             let src_expire = get_expire(src_result);
             let dst_expire = get_expire(dst_result);
-            if filtered {
+            if filtered || self.filter.filter_redis_key(key.as_bytes()) {
                 assert_eq!(
                     dst_expire, -2,
                     "filtered key must be absent: db={db}, key={key}"
@@ -400,7 +440,8 @@ impl RedisTestRunner {
             let dst_node_conn = self.dst_conn.get_node_conn_by_key(key);
             let dst_kvs = self.redis_util.get_hash_entry(dst_node_conn, key);
             println!("compare hash entries for db={db}, key={key}");
-            if self.filter.filter(rid!(db)).unwrap() {
+            if self.filter.filter(rid!(db)).unwrap() || self.filter.filter_redis_key(key.as_bytes())
+            {
                 println!("filtered, db: {}, key: {}", db, key);
                 assert_eq!(dst_kvs.len(), 0);
             } else {
@@ -526,7 +567,7 @@ impl RedisTestRunner {
         };
 
         println!("compare results for cmd: {cmd}");
-        if self.filter.filter(rid!(db)).unwrap() {
+        if self.filter.filter(rid!(db)).unwrap() || self.filter.filter_redis_key(key.as_bytes()) {
             println!("filtered, db: {}, key: {}", db, key);
             match dst_to_compare {
                 Value::Array(v) | Value::Set(v) => assert_eq!(v, &[]),

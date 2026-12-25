@@ -142,6 +142,7 @@ impl RedisChecker {
 
     fn selected(&self, key: &CheckKey) -> anyhow::Result<bool> {
         Ok(!self.filter.filter(rid!(key.db.clone()))?
+            && !self.filter.filter_redis_key(&key.key)
             && sampled(key.db.parse()?, &key.key, self.sample_percent))
     }
     fn target_database(&self, db: i64) -> anyhow::Result<i64> {

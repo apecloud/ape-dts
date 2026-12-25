@@ -623,18 +623,25 @@ impl RedisPsyncExtractor {
         mut entry: RedisEntry,
         position: Position,
     ) -> anyhow::Result<()> {
-        // currently only support db filter
         entry.data_size = entry.get_data_malloc_size();
-        if filter.filter(rid!(entry.db_id.to_string()))? {
-            extract_state.record_extracted_metrics(1, entry.data_size as u64);
-            base_extractor
-                .push_dt_data(extract_state, DtData::Heartbeat {}, position)
-                .await
+        extract_state.record_extracted_metrics(1, entry.data_size as u64);
+        let mut data = if filter.filter(rid!(entry.db_id.to_string()))? {
+            DtData::Heartbeat {}
         } else {
-            base_extractor
-                .push_dt_data(extract_state, DtData::Redis { entry }, position)
-                .await
+            DtData::Redis { entry }
+        };
+        // Consume replication markers before applying user key rules.
+        let Some(origin) = extract_state.preprocess_dt_data(&data).await? else {
+            return Ok(());
+        };
+        if let DtData::Redis { entry } = &mut data {
+            if filter.filter_redis_entry(entry)? {
+                data = DtData::Heartbeat {};
+            }
         }
+        base_extractor
+            .emit_dt_data(extract_state, data, position, origin)
+            .await
     }
 }
 
@@ -642,6 +649,7 @@ impl RedisPsyncExtractor {
 mod tests {
     use std::io::Cursor;
 
+    use dt_common::config::filter_config::{FilterConfig, FilterSectionConfig};
     use dt_common::meta::redis::rdb_value::RdbValue;
     use dt_common::{
         meta::dt_queue::DtQueue,
@@ -650,17 +658,17 @@ mod tests {
     };
 
     use super::*;
+    use crate::data_marker::DataMarker;
     use crate::extractor::extractor_monitor::ExtractorMonitor;
     use crate::sinker::redis::entry_rewriter::EntryRewriter;
 
-    #[tokio::test]
-    async fn snapshot_commands_enter_the_queue_individually_before_cdc() {
+    async fn queue() -> (BaseExtractor, ExtractState) {
         let base = BaseExtractor {
             buffer: Arc::new(DtQueue::new(1, 0, None, None)),
             router: None,
             shut_down: Arc::new(AtomicBool::new(false)),
         };
-        let mut state = ExtractState {
+        let state = ExtractState {
             monitor: ExtractorMonitor::new(
                 TaskMonitorHandle::noop(MonitorType::Extractor),
                 String::new(),
@@ -669,6 +677,98 @@ mod tests {
             data_marker: None,
             time_filter: TimeFilter::default(),
         };
+        (base, state)
+    }
+
+    fn cdc_position() -> Position {
+        Position::Redis {
+            node_id: Some("node-1".into()),
+            address: Some("host:6379".into()),
+            repl_id: "repl".into(),
+            repl_port: 10008,
+            repl_offset: 42,
+            now_db_id: 0,
+            timestamp: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn redis_key_filter_preserves_markers_and_positions() {
+        let (base, mut state) = queue().await;
+        let include = |value: &str| FilterSectionConfig {
+            include_rules: Some(value.into()),
+            ..Default::default()
+        };
+        let config = FilterConfig::Basic(
+            [
+                ("db".into(), include("0")),
+                ("key".into(), include("keep:*")),
+            ]
+            .into(),
+            Default::default(),
+        );
+        let mut filter = DtFilter::from_config(&config, DbType::Redis).unwrap();
+        let mut data = vec![0xfc];
+        data.extend_from_slice(&4102444801000i64.to_le_bytes());
+        data.extend_from_slice(&[1, 1, b'k', 1, 1, b'a', 0xff]);
+        let mut cursor = Cursor::new(data.as_slice());
+        let reader = RdbReader::new(&mut cursor, data.len());
+        let mut parser = RdbParser::new(reader, 0, 0);
+        // DEL, RPUSH, expiration and final metadata must all be filtered.
+        for _ in 0..4 {
+            let entry = parser.load_entry().await.unwrap().unwrap();
+            RedisPsyncExtractor::push_to_buf(&base, &mut state, &mut filter, entry, Position::None)
+                .await
+                .unwrap();
+            assert!(matches!(
+                base.buffer.pop().await.unwrap().dt_data,
+                DtData::Heartbeat {}
+            ));
+        }
+        assert!(parser.load_entry().await.unwrap().is_none());
+
+        state.data_marker = Some(DataMarker {
+            marker: "marker".into(),
+            do_nodes: ["source".into()].into(),
+            reset: true,
+            ..Default::default()
+        });
+        let command = |args: &[&str]| {
+            let mut entry = RedisEntry::new();
+            entry.cmd = RedisCmd::from_str_args(args);
+            entry
+        };
+        let marker = command(&["SET", "marker", "source"]);
+        RedisPsyncExtractor::push_to_buf(&base, &mut state, &mut filter, marker, cdc_position())
+            .await
+            .unwrap();
+        assert!(base.buffer.is_empty());
+        for (key, skipped) in [("skip", true), ("keep:1", false)] {
+            let entry = command(&["SET", key, "v"]);
+            RedisPsyncExtractor::push_to_buf(&base, &mut state, &mut filter, entry, cdc_position())
+                .await
+                .unwrap();
+            let item = base.buffer.pop().await.unwrap();
+            assert_eq!(item.position, cdc_position());
+            assert_eq!(item.data_origin_node, "source");
+            assert_eq!(matches!(item.dt_data, DtData::Heartbeat {}), skipped);
+        }
+        let mixed = command(&["DEL", "keep:1", "skip"]);
+        assert!(RedisPsyncExtractor::push_to_buf(
+            &base,
+            &mut state,
+            &mut filter,
+            mixed,
+            cdc_position()
+        )
+        .await
+        .is_err());
+        assert!(base.buffer.is_empty());
+    }
+
+    #[tokio::test]
+    async fn snapshot_commands_enter_the_queue_individually_before_cdc() {
+        let (base, mut state) = queue().await;
         let mut filter = DtFilter::new(DbType::Redis);
         filter.add_include(rid!("0")).unwrap();
         let mut data = vec![0xfc];
@@ -708,15 +808,7 @@ mod tests {
         assert!(parser.load_entry().await.unwrap().is_none());
         let mut entry = RedisEntry::new();
         entry.cmd = RedisCmd::from_str_args(&["RPUSH", "k", "c"]);
-        let position = Position::Redis {
-            node_id: Some("node-1".into()),
-            address: Some("host:6379".into()),
-            repl_id: "repl".into(),
-            repl_port: 10008,
-            repl_offset: 42,
-            now_db_id: 0,
-            timestamp: String::new(),
-        };
+        let position = cdc_position();
         RedisPsyncExtractor::push_to_buf(&base, &mut state, &mut filter, entry, position.clone())
             .await
             .unwrap();
