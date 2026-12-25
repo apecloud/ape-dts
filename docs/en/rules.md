@@ -54,7 +54,7 @@ Separate levels in an object name with `.`, rules with `,`, and mappings with `s
 | PostgreSQL | `source.schema`, `source.table`, `source.column` | `inventory.orders`, `inventory.orders.id` |
 | SQL Server | `source.db`, `source.schema`, `source.table`, `source.column` | `market.inventory.orders`, `market.inventory.orders.id` |
 | MongoDB | `source.db`, `source.collection` | `inventory.orders` |
-| Redis | `source.db` | `0`, `1` |
+| Redis | `source.db`, [`source.key`](config.md#redis-key-filtering) | `0`, `1` / `user:*` |
 
 For PostgreSQL, the URL selects the connection database and table paths start with the schema. SQL Server table paths contain database, schema and table. `[source.database]` is an alias of `[source.db]`; use one spelling. Resource types unsupported by the database are ignored.
 

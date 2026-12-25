@@ -43,4 +43,15 @@ mod test {
         )
         .await;
     }
+
+    #[tokio::test]
+    #[serial]
+    async fn snapshot_and_cdc_key_filter_test() {
+        TestBase::run_redis_cdc_test(
+            "redis_to_redis/snapshot_and_cdc/7_0/key_filter_test",
+            2000,
+            3000,
+        )
+        .await;
+    }
 }

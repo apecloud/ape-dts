@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Redis
 
+- filter Redis keys with `[source.key]` in snapshots, snapshot checks and CDC. CDC stops if a command spans included and excluded keys.
+
 - split supported Redis snapshot keys when their DUMP size reaches `[extractor].rdb_split_threshold_mb` (default 512 MB). To split all supported keys, set the threshold to `0`. For writes, the legacy setting `[sinker].method=rewrite` forces the threshold to `0`. Standalone snapshot checks compare split values by logical length and may miss equal-length differences.
 
 #### SQL Server

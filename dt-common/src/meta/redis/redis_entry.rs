@@ -72,17 +72,10 @@ impl RedisEntry {
         if self.is_base {
             Ok(vec![KeyParser::calc_slot(self.key.as_bytes())])
         } else {
-            if self.cmd.keys.is_empty() {
-                self.cmd
-                    .parse_keys(key_parser)
-                    .with_context(|| format!("failed to parse keys for cmd: [{}]", self.cmd))?;
-            }
-
-            let mut slots = Vec::new();
-            for key in self.cmd.keys.iter() {
-                slots.push(KeyParser::calc_slot(key.as_bytes()))
-            }
-            Ok(slots)
+            self.cmd.parse_keys(key_parser).with_context(|| {
+                format!("failed to parse keys for command {}", self.cmd.get_name())
+            })?;
+            Ok(self.cmd.keys().map(KeyParser::calc_slot).collect())
         }
     }
 }

@@ -328,6 +328,7 @@ Use these sections to select data, exclude objects, and map database, table, col
 | Section                                  | Purpose                                                            |
 | ---------------------------------------- | ------------------------------------------------------------------ |
 | `[source.db]`                            | MySQL-style databases, MongoDB databases or Redis database numbers |
+| `[source.key]`                           | Redis key selection within the selected databases                   |
 | `[source.schema]`                        | PostgreSQL schemas; `database.schema` for SQL Server               |
 | `[source.table]` / `[source.collection]` | Tables or MongoDB collections                                      |
 | `[source.column]`                        | Column selection, exclusion and name mapping                       |
@@ -354,6 +355,26 @@ This selects `inventory`, excludes tables starting with `tmp`, and writes to `ar
 `to_<kind>` defines a dispatch mapping that selects the destination resource receiving the data. `<kind>` is its resource type; `to_topic` is the Kafka topic case. Place dispatch mappings in the source resource section, such as `[source.table]`. `route` changes names carried by the data; dispatch selects the receiving location. See the [MySQL → Kafka → MySQL example](rules.md#topology-example-mysql--kafka--mysql) for the topology, producer/consumer configurations and final tables.
 
 See [filtering and routing](rules.md) for fields, precedence and database examples. Maintenance and migration of existing `[filter]` / `[router]` files are covered in [Legacy config](legacy_config.md).
+
+## Redis key filtering
+
+Use `[source.db].include` to select source databases (`*` for all), then add `[source.key]` for snapshots, snapshot checks and CDC. When migrating a legacy configuration, move DB selection and routing to `[source.db]` because any `[source.*]` section disables legacy object rules.
+
+```ini
+[source.db]
+include=0,2
+
+[source.key]
+include=user:*,counter,r#item:[0-9]+#
+exclude=user:tmp:*
+```
+
+This copies `user:42`, `counter` and `item:123` from DBs 0 and 2 and skips `user:tmp:42`. Exclusions win. With only `exclude`, all other keys in the selected databases are included.
+
+- Patterns match the entire key, case-sensitively. Dots and colons are literal. Separate patterns with commas. Double quotes make a pattern literal, as in `"a,b*"`.
+- `*` matches any number of bytes and `?` matches zero or one byte. Use `r#...#` for a byte regex, such as `r#user:\xFF#` for a binary suffix.
+- CDC keeps or skips a command as a whole. A mixed command such as `DEL user:42 other:42` stops the task. Unknown commands, commands without identifiable keys (including `FLUSHDB`, `FLUSHALL` and `SWAPDB`), and commands with indirect access such as `EVAL`, `EVALSHA`, `FCALL` and `SORT` also stop the task. Replication control messages are handled separately. Use `[filter].ignore_cmds` with lowercase names only when intentionally skipping those commands.
+- Resuming CDC from a checkpoint does not backfill previously excluded keys. Run a new snapshot to include their existing data.
 
 # [pipeline]
 

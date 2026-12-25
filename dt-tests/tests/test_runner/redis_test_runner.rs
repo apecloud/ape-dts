@@ -366,7 +366,7 @@ impl RedisTestRunner {
             };
             let src_expire = get_expire(src_result);
             let dst_expire = get_expire(dst_result);
-            if filtered {
+            if filtered || self.filter.filter_redis_key(key.as_bytes()) {
                 assert_eq!(
                     dst_expire, -2,
                     "filtered key must be absent: db={db}, key={key}"
@@ -400,7 +400,8 @@ impl RedisTestRunner {
             let dst_node_conn = self.dst_conn.get_node_conn_by_key(key);
             let dst_kvs = self.redis_util.get_hash_entry(dst_node_conn, key);
             println!("compare hash entries for db={db}, key={key}");
-            if self.filter.filter(rid!(db)).unwrap() {
+            if self.filter.filter(rid!(db)).unwrap() || self.filter.filter_redis_key(key.as_bytes())
+            {
                 println!("filtered, db: {}, key: {}", db, key);
                 assert_eq!(dst_kvs.len(), 0);
             } else {
@@ -526,7 +527,7 @@ impl RedisTestRunner {
         };
 
         println!("compare results for cmd: {cmd}");
-        if self.filter.filter(rid!(db)).unwrap() {
+        if self.filter.filter(rid!(db)).unwrap() || self.filter.filter_redis_key(key.as_bytes()) {
             println!("filtered, db: {}, key: {}", db, key);
             match dst_to_compare {
                 Value::Array(v) | Value::Set(v) => assert_eq!(v, &[]),

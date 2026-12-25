@@ -54,7 +54,7 @@ checkpoint_interval_secs=10
 | PostgreSQL | `source.schema`、`source.table`、`source.column` | `inventory.orders`、`inventory.orders.id` |
 | SQL Server | `source.db`、`source.schema`、`source.table`、`source.column` | `market.inventory.orders`、`market.inventory.orders.id` |
 | MongoDB | `source.db`、`source.collection` | `inventory.orders` |
-| Redis | `source.db` | `0`、`1` |
+| Redis | `source.db`, [`source.key`](config.md#redis-key-过滤) | `0`、`1` / `user:*` |
 
 PostgreSQL 的连接数据库由 URL 指定，表名前一段是 schema。SQL Server 的表名包含数据库、schema、表三段。`[source.database]` 是 `[source.db]` 的别名，使用其中一种即可。当前数据库不支持的资源类型会被忽略。
 

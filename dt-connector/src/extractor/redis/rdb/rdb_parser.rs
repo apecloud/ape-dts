@@ -1048,7 +1048,7 @@ mod tests {
             );
             assert_eq!(entries[4].cmd.args_to_string(), expected);
             entries[4].cmd.parse_keys(&parser).unwrap();
-            assert_eq!(entries[4].cmd.keys, ["s"]);
+            assert!(entries[4].cmd.keys().eq([b"s".as_slice()]));
             assert_eq!(
                 entries[4].cal_slots(&parser).unwrap(),
                 [KeyParser::calc_slot(b"s")]

@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{ensure, Context, Result};
 use strum::IntoEnumIterator;
 
-use super::{CommonFilter, CommonFilterKind, DtFilter, ResourceFilter};
+use super::{CommonFilter, CommonFilterKind, DtFilter, RedisKeyFilter, ResourceFilter};
 use crate::{
     config::{
         config_enums::DbType,
@@ -25,6 +25,10 @@ impl DtFilter {
         let mut filter = Self::new(db_type.clone());
         filter.load_common_filters(common, &db_type)?;
         for (name, base) in sections {
+            if db_type == DbType::Redis && name == "key" {
+                filter.redis_keys = Some(RedisKeyFilter::from_config(base)?.into());
+                continue;
+            }
             let Some(kind) = ResourceKind::from_section(name, &db_type)? else {
                 continue;
             };
@@ -48,6 +52,15 @@ impl DtFilter {
                     .with_context(|| format!("{kind:?}.where_conditions"))?;
                 filter.set_where_conditions(conditions);
             }
+        }
+        if filter.redis_keys.is_some() {
+            ensure!(
+                filter
+                    .resource_filters()
+                    .get(&ResourceKind::Database)
+                    .is_some_and(|db| !db.include_set.is_empty()),
+                "[source.key] requires [source.db].include to select Redis databases"
+            );
         }
         Ok(filter)
     }
