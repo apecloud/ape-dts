@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{ensure, Context, Result};
 use strum::IntoEnumIterator;
 
-use super::{CommonFilter, CommonFilterKind, DtFilter, RedisKeyFilter, ResourceFilter};
+use super::{CommonFilter, CommonFilterKind, DtFilter, ResourceFilter};
 use crate::{
     config::{
         config_enums::DbType,
@@ -25,10 +25,6 @@ impl DtFilter {
         let mut filter = Self::new(db_type.clone());
         filter.load_common_filters(common, &db_type)?;
         for (name, base) in sections {
-            if db_type == DbType::Redis && name == "key" {
-                filter.redis_keys = Some(RedisKeyFilter::from_config(base)?.into());
-                continue;
-            }
             let Some(kind) = ResourceKind::from_section(name, &db_type)? else {
                 continue;
             };
@@ -48,19 +44,14 @@ impl DtFilter {
             resource_filter.validate(depth + 1, &filter.matcher)?;
             filter.set_resource_filter(kind, resource_filter)?;
             if let Some(value) = &base.where_conditions {
+                ensure!(
+                    kind != ResourceKind::Key,
+                    "[source.key] only accepts include and exclude"
+                );
                 let conditions = Self::parse_where_conditions(value, kind, &db_type)
                     .with_context(|| format!("{kind:?}.where_conditions"))?;
                 filter.set_where_conditions(conditions);
             }
-        }
-        if filter.redis_keys.is_some() {
-            ensure!(
-                filter
-                    .resource_filters()
-                    .get(&ResourceKind::Database)
-                    .is_some_and(|db| !db.include_set.is_empty()),
-                "[source.key] requires [source.db].include to select Redis databases"
-            );
         }
         Ok(filter)
     }
@@ -273,6 +264,12 @@ where_conditions=json:[{"db":"db","tb":"t","condition":"legacy"}]"#,
         for (db_type, text) in [
             (DbType::Mysql, "[source.unknown]\ninclude=grant"),
             (DbType::Mongo, "[source.document]\ninclude=db.c"),
+            (DbType::Redis, "[source.key]\ninclude=heartbeat"),
+            (
+                DbType::Redis,
+                r#"[source.key]
+where_conditions=0.heartbeat:"id > 0""#,
+            ),
         ] {
             let config = FilterConfig::from_ini(&ini(text)).unwrap();
             assert!(DtFilter::from_config(&config, db_type).is_err(), "{text}");
@@ -447,6 +444,7 @@ ignore_cmds=SET
                     ResourceKind::Column => "column",
                     ResourceKind::Collection => "collection",
                     ResourceKind::Topic => "topic",
+                    ResourceKind::Key => continue,
                 };
                 let mut segments: Vec<_> = ids
                     .last()
@@ -655,6 +653,12 @@ where_conditions=inventory.orders:"id > 100",`inventory`.`orders`:"discarded",in
                 "[source.db]\ninclude=0",
                 rid!("0"),
                 rid!("1"),
+            ),
+            (
+                DbType::Redis,
+                "[source.db]\ninclude=*\n[source.key]\nexclude=5.ape_dts_heartbeat_key",
+                rid!("0", "ape_dts_heartbeat_key"),
+                rid!("5", "ape_dts_heartbeat_key"),
             ),
             (
                 DbType::Kafka,

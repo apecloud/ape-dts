@@ -15,6 +15,7 @@ pub enum ResourceKind {
     #[strum(to_string = "col", serialize = "column")]
     Column,
     Collection,
+    Key,
     Topic,
 }
 
@@ -36,7 +37,7 @@ const MSSQL_RESOURCE_LEVELS: &[ResourceKind] = &[
     ResourceKind::Column,
 ];
 const MONGO_RESOURCE_LEVELS: &[ResourceKind] = &[ResourceKind::Database, ResourceKind::Collection];
-const REDIS_RESOURCE_LEVELS: &[ResourceKind] = &[ResourceKind::Database];
+const REDIS_RESOURCE_LEVELS: &[ResourceKind] = &[ResourceKind::Database, ResourceKind::Key];
 const KAFKA_RESOURCE_LEVELS: &[ResourceKind] = &[ResourceKind::Topic];
 
 impl ResourceKind {
@@ -166,8 +167,8 @@ mod tests {
             ),
             (
                 DbType::Redis,
-                vec![ResourceKind::Database],
-                ResourceKind::Database,
+                vec![ResourceKind::Database, ResourceKind::Key],
+                ResourceKind::Key,
             ),
             (
                 DbType::Kafka,
@@ -187,5 +188,6 @@ mod tests {
         assert!(ResourceKind::Table.is_cacheable());
         assert!(ResourceKind::Collection.is_cacheable());
         assert!(!ResourceKind::Column.is_cacheable());
+        assert!(!ResourceKind::Key.is_cacheable());
     }
 }

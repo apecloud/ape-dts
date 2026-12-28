@@ -54,7 +54,7 @@ checkpoint_interval_secs=10
 | PostgreSQL | `source.schema`、`source.table`、`source.column` | `inventory.orders`、`inventory.orders.id` |
 | SQL Server | `source.db`、`source.schema`、`source.table`、`source.column` | `market.inventory.orders`、`market.inventory.orders.id` |
 | MongoDB | `source.db`、`source.collection` | `inventory.orders` |
-| Redis | `source.db`, [`source.key`](config.md#redis-key-过滤) | `0`、`1` / `user:*` |
+| Redis | `source.db`、[`source.key`](config.md#redis-key-过滤) | `0`、`1` / `0.user*` |
 
 PostgreSQL 的连接数据库由 URL 指定，表名前一段是 schema。SQL Server 的表名包含数据库、schema、表三段。`[source.database]` 是 `[source.db]` 的别名，使用其中一种即可。当前数据库不支持的资源类型会被忽略。
 
@@ -256,7 +256,7 @@ route=market.inventory.orders:warehouse.sales.order_history
 route=market.inventory.orders.id:warehouse.sales.order_history.order_id
 ```
 
-MongoDB 的集合使用 `[source.collection]`；例如 `route=inventory.orders:archive.order_history`。Redis 用 `[source.db]` 选择库编号，例如 `include=0,2`。
+MongoDB 的集合使用 `[source.collection]`，例如 `route=inventory.orders:archive.order_history`。Redis 用 `[source.db]` 配置库路由，用 `[source.key]` 过滤 Key，例如 `exclude=5.ape_dts_heartbeat_key`。
 
 多个源库/schema 可以映射到同一个目标，正向路由允许多对一。全量写入监控在无法唯一确定来源时，使用路由后的目标表名称统计。校验和 Kafka 分发仍需要准确的源名称；请为这些功能配置完整且可区分的表映射，存在反向歧义时会返回错误。
 

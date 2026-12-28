@@ -1,7 +1,9 @@
 RPUSH user:list c
 INCR counter
-MSET item:1 new item:2 second
-MSET other 2 user:tmp:1 skip
+SET item:1 new
+SET item:2 second
+SET other 2
+SET user:tmp:1 skip
 HSET user:tmp:hash field value
 SET user:created ok
 SELECT 1

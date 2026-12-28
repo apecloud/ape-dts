@@ -8,7 +8,6 @@ use crate::{
     error::{DtError, DtOptionExt},
 };
 
-#[derive(Debug)]
 pub struct KeyParser {
     pub container_cmds: HashSet<String>,
     pub cmd_metas: HashMap<String, CmdMeta>,

@@ -54,7 +54,7 @@ mod test {
         RedisTestRunner::new_default("redis_to_redis/cdc/7_0/key_filter_mixed_keys_test")
             .await
             .unwrap()
-            .run_cdc_error_test("MSET contains both included and excluded keys")
+            .run_cdc_error_test("MSET has multiple keys in DB 0")
             .await
             .unwrap();
     }

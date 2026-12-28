@@ -328,7 +328,7 @@ Use these sections to select data, exclude objects, and map database, table, col
 | Section                                  | Purpose                                                            |
 | ---------------------------------------- | ------------------------------------------------------------------ |
 | `[source.db]`                            | MySQL-style databases, MongoDB databases or Redis database numbers |
-| `[source.key]`                           | Redis key selection within the selected databases                   |
+| `[source.key]`                           | Redis key filtering                                                |
 | `[source.schema]`                        | PostgreSQL schemas; `database.schema` for SQL Server               |
 | `[source.table]` / `[source.collection]` | Tables or MongoDB collections                                      |
 | `[source.column]`                        | Column selection, exclusion and name mapping                       |
@@ -358,23 +358,22 @@ See [filtering and routing](rules.md) for fields, precedence and database exampl
 
 ## Redis key filtering
 
-Use `[source.db].include` to select source databases (`*` for all), then add `[source.key]` for snapshots, snapshot checks and CDC. When migrating a legacy configuration, move DB selection and routing to `[source.db]` because any `[source.*]` section disables legacy object rules.
+Snapshots, CDC and standalone snapshot checks use `[source.key]` with the same `db.key` syntax as MySQL's `db.table`. To check all databases except for the [CDC heartbeat](cdc/heartbeat.md) in DB 5, use the following rules in the check task.
 
 ```ini
 [source.db]
-include=0,2
+include=*
 
 [source.key]
-include=user:*,counter,r#item:[0-9]+#
-exclude=user:tmp:*
+exclude=5.ape_dts_heartbeat_key
 ```
 
-This copies `user:42`, `counter` and `item:123` from DBs 0 and 2 and skips `user:tmp:42`. Exclusions win. With only `exclude`, all other keys in the selected databases are included.
+This keeps keys with the same name in other databases. Redis Cluster appends a hash tag for each source master. Use `exclude=0.ape_dts_heartbeat_key{*}` for a heartbeat configured as `0.ape_dts_heartbeat_key`.
 
-- Patterns match the entire key, case-sensitively. Dots and colons are literal. Separate patterns with commas. Double quotes make a pattern literal, as in `"a,b*"`.
-- `*` matches any number of bytes and `?` matches zero or one byte. Use `r#...#` for a byte regex, such as `r#user:\xFF#` for a binary suffix.
-- CDC keeps or skips a command as a whole. A mixed command such as `DEL user:42 other:42` stops the task. Unknown commands, commands without identifiable keys (including `FLUSHDB`, `FLUSHALL` and `SWAPDB`), and commands with indirect access such as `EVAL`, `EVALSHA`, `FCALL` and `SORT` also stop the task. Replication control messages are handled separately. Use `[filter].ignore_cmds` with lowercase names only when intentionally skipping those commands.
-- Resuming CDC from a checkpoint does not backfill previously excluded keys. Run a new snapshot to include their existing data.
+- `[source.key]` accepts only `include` and `exclude`. Specify the database in every pattern. Matching is case-sensitive. Quote literal keys containing punctuation such as `0."user:1"`. Use `0.r#user:.*#` to match the `user:` prefix in DB 0.
+- Any `[source.*]` section disables legacy object rules. Move database selection and routing to `[source.db]`. When using only key exclusions, select the databases with `[source.db].include`.
+- For matching, the extractor encodes empty keys, invalid UTF-8 keys and keys starting with `hex:` as `hex:` followed by lowercase hexadecimal bytes. For example, `0."hex:ff00"` matches bytes `FF 00`. The original key bytes are preserved.
+- With key filtering enabled, CDC logs an error and stops on multi-key commands such as `MSET a 1 b 2` or `RENAME a b`, even if all keys match. Commands whose keys cannot be determined, such as `FLUSHDB` and `EVAL`, also stop the task. Database-only filters retain their existing behavior.
 
 # [pipeline]
 

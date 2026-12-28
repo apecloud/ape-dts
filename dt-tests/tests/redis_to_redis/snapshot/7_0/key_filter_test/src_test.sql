@@ -3,6 +3,7 @@ PEXPIRE user:中文 600000
 SET user:tmp:1 excluded
 SET User:1 wrong-case
 SET counter 10
+SET ape_dts_heartbeat_key source-only
 SET counter2 wrong-suffix
 SET item:12 hit
 SET item:123 miss

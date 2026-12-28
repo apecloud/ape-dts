@@ -291,4 +291,26 @@ mod test {
         let error = result.expect_err("a denied read must fail the standalone task");
         assert!(format!("{error:#}").contains("NOPERM"));
     }
+
+    #[tokio::test]
+    #[serial]
+    async fn standalone_check_key_filter_heartbeat_test() {
+        RedisCheckTestRunner::new("redis_to_redis/check/key_filter_heartbeat_test")
+            .await
+            .unwrap()
+            .run()
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn standalone_check_key_filter_cluster_heartbeat_test() {
+        RedisCheckTestRunner::new("redis_to_redis/check/key_filter_cluster_heartbeat_test")
+            .await
+            .unwrap()
+            .run()
+            .await
+            .unwrap();
+    }
 }

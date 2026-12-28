@@ -99,7 +99,6 @@ impl Metadata {
 /// Standalone Redis comparison of extracted source entries against the target.
 pub struct RedisChecker {
     target: RedisEndpoint,
-    filter: DtFilter,
     router: Option<DtRouter>,
     page_size: usize,
     tolerance: i128,
@@ -126,7 +125,6 @@ impl RedisChecker {
         ctx.summary.start_time = started_at.to_rfc3339();
         Ok(Self {
             target,
-            filter,
             router,
             page_size: config.batch_size.clamp(1, 1000),
             tolerance: i128::from(ttl_tolerance_ms),
@@ -140,11 +138,6 @@ impl RedisChecker {
         })
     }
 
-    fn selected(&self, key: &CheckKey) -> anyhow::Result<bool> {
-        Ok(!self.filter.filter(rid!(key.db.clone()))?
-            && !self.filter.filter_redis_key(&key.key)
-            && sampled(key.db.parse()?, &key.key, self.sample_percent))
-    }
     fn target_database(&self, db: i64) -> anyhow::Result<i64> {
         map_db(self.router.as_ref(), db)
     }
@@ -496,7 +489,7 @@ impl RedisChecker {
             let Some(key) = snapshot_key(&entry) else {
                 continue;
             };
-            if !self.selected(&key)? {
+            if !sampled(entry.db_id, &key.key, self.sample_percent) {
                 continue;
             }
             if matches!(entry.value_type_byte, RDB_TYPE_MODULE | RDB_TYPE_MODULE_2) {

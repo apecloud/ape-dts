@@ -1,7 +1,11 @@
 FLUSHDB
-MSET user:{1}:a private:value user:{1}:b two
-MSET private:{1}:a hidden private:{1}:b hidden
-RENAME user:{1}:b user:{1}:renamed
+SET user:{1}:a private:value
+SET user:{1}:b two
+SET private:{1}:a hidden
+SET private:{1}:b hidden
+DEL user:{1}:b
+SET user:{1}:renamed two
+SET ape_dts_heartbeat_key source-only
 PEXPIRE user:{1}:a 600000
 MULTI
 HSET user:{2}:hash f private:value

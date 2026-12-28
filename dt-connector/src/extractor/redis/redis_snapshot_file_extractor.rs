@@ -44,7 +44,7 @@ impl Extractor for RedisSnapshotFileExtractor {
             RedisPsyncExtractor::push_to_buf(
                 &self.base_extractor,
                 &mut self.extract_state,
-                &mut self.filter,
+                &self.filter,
                 entry,
                 Position::None,
             )

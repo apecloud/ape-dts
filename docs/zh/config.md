@@ -312,7 +312,7 @@ Checker 处理/输出失败只记录日志，不让主 CDC 写入链路失败。
 | 配置段                                   | 用途                                             |
 | ---------------------------------------- | ------------------------------------------------ |
 | `[source.db]`                            | MySQL 等数据库、MongoDB 数据库或 Redis 库编号    |
-| `[source.key]`                           | 在已选 Redis 库中按 Key 过滤                     |
+| `[source.key]`                           | Redis Key 过滤                                   |
 | `[source.schema]`                        | PostgreSQL schema；SQL Server 的 `数据库.schema` |
 | `[source.table]` / `[source.collection]` | 表或 MongoDB 集合                                |
 | `[source.column]`                        | 数据列的选择、排除和名称映射                     |
@@ -342,23 +342,22 @@ route=inventory.orders:archive.order_history
 
 ## Redis Key 过滤
 
-用 `[source.db].include` 指定源库（`*` 表示全部库），再用 `[source.key]` 过滤全量迁移、全量校验和 CDC 的 Key。使用旧配置时，请把库选择和路由一起迁移到 `[source.db]`。只要存在 `[source.*]` 配置段，旧版对象规则就会失效。
+Redis 快照迁移、CDC 和独立快照校验都可以用 `[source.key]` 过滤 Key。规则写成 `db.key`，与 MySQL 的 `db.table` 一致。要校验所有库并跳过 5 号库中的 [CDC 心跳](cdc/heartbeat.md)，在校验任务中配置以下规则。
 
 ```ini
 [source.db]
-include=0,2
+include=*
 
 [source.key]
-include=user:*,counter,r#item:[0-9]+#
-exclude=user:tmp:*
+exclude=5.ape_dts_heartbeat_key
 ```
 
-上例同步 0 和 2 号库中的 `user:42`、`counter` 和 `item:123`，跳过 `user:tmp:42`。排除规则优先。只设置 `exclude` 时，选定库内的其他 Key 都会保留。
+其他库中的同名 Key 仍会参与校验。Redis Cluster 会为每个源端主节点的心跳 Key 追加哈希标签。若心跳配置为 `0.ape_dts_heartbeat_key`，使用 `exclude=0.ape_dts_heartbeat_key{*}`。
 
-- 规则区分大小写，匹配整个 Key。点号和冒号按字面匹配。多条规则用逗号分隔。双引号内的内容按字面匹配，例如 `"a,b*"`。
-- `*` 匹配任意数量的字节，`?` 匹配零或一个字节。`r#...#` 表示字节正则表达式，例如 `r#user:\xFF#` 可匹配带二进制后缀的 Key。
-- CDC 整条保留或跳过命令。若一条命令只命中部分 Key，例如 `DEL user:42 other:42`，任务会报错停止。未知命令、无法识别 Key 的命令（如 `FLUSHDB`、`FLUSHALL`、`SWAPDB`）以及可能间接访问其他 Key 的 `EVAL`、`EVALSHA`、`FCALL` 和 `SORT` 也会导致任务停止。复制控制消息单独处理。若明确要跳过某条命令，可将其小写名称加入 `[filter].ignore_cmds`。
-- 从已有位点恢复 CDC 不会补齐之前排除的 Key。扩大同步范围后，需要重新执行全量迁移来补齐存量数据。
+- `[source.key]` 只支持 `include` 和 `exclude`，每条规则都需要库前缀，匹配区分大小写。精确匹配含冒号、点号或逗号的 Key 时加双引号，例如 `0."user:1"`。匹配 0 号库的 `user:` 前缀可用 `0.r#user:.*#`。
+- 启用任意 `[source.*]` 后，旧版对象过滤和路由规则失效。请将库选择和路由迁移到 `[source.db]`。如果 Key 规则只有 `exclude`，需用 `[source.db].include` 指定库范围。
+- 空 Key、非 UTF-8 Key 和以 `hex:` 开头的 Key 在匹配时由抽取端转成 `hex:` 加原始字节的小写十六进制表示。例如 `0."hex:ff00"` 匹配字节 `FF 00`。原始 Key 字节保持不变。
+- 启用 Key 过滤后，CDC 遇到 `MSET a 1 b 2`、`RENAME a b` 等多 Key 命令会记录错误并停止任务，即使所有 Key 都匹配。遇到 `FLUSHDB`、`EVAL` 等无法确定所涉及 Key 的命令也会停止。仅按库过滤的任务保持原有行为。
 
 # [pipeline]
 

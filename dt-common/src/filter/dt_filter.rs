@@ -1,13 +1,10 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use dashmap::DashMap;
 use strum::IntoEnumIterator;
 
-use super::{CommonFilter, CommonFilterKind, RedisKeyFilter, ResourceFilter};
+use super::{CommonFilter, CommonFilterKind, ResourceFilter};
 use crate::{
     config::config_enums::DbType,
     meta::{
@@ -24,7 +21,6 @@ pub struct DtFilter {
     pub matcher: PatternMatcher,
     resource_filters: HashMap<ResourceKind, ResourceFilter>,
     common_filters: HashMap<CommonFilterKind, CommonFilter>,
-    pub(super) redis_keys: Option<Arc<RedisKeyFilter>>,
     pub where_conditions: HashMap<RID, String>,
     cache: DashMap<RID, bool>,
 }
@@ -37,7 +33,6 @@ impl DtFilter {
             db_type,
             matcher: PatternMatcher::new(escape_pairs),
             common_filters: HashMap::new(),
-            redis_keys: None,
             where_conditions: HashMap::new(),
             cache: DashMap::new(),
         }

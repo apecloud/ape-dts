@@ -53,7 +53,9 @@ impl DtFilter {
         options: &LegacyFilterConfig,
         db_type: &DbType,
     ) -> Result<()> {
-        let object_depth = ResourceKind::object_kind(db_type).and_then(|kind| kind.depth(db_type));
+        let object_depth = ResourceKind::object_kind(db_type)
+            .filter(|kind| *kind != ResourceKind::Key)
+            .and_then(|kind| kind.depth(db_type));
         let mut object_includes = HashSet::new();
         for (index, &kind) in ResourceKind::levels(db_type).iter().enumerate() {
             let (include_key, include_value, exclude_key, exclude_value, table) =
