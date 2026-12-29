@@ -25,13 +25,21 @@ until redis_cli "$NODE1_PORT" ping \
   sleep 1
 done
 
-cluster_ok() {
-  redis_cli "$NODE1_PORT" cluster info 2>/dev/null | grep -q 'cluster_state:ok' \
-    && redis_cli "$NODE1_PORT" cluster info 2>/dev/null | grep -q 'cluster_slots_assigned:16384'
+cluster_info() {
+  response=$(redis_cli "$1" cluster info) || return 1
+  printf '%s\n' "$response" | tr -d '\r'
 }
 
-# Assign all hash slots before introducing the three primaries to each other.
-if ! cluster_ok; then
+node_ready() {
+  info=$(cluster_info "$1") || return 1
+  for field in cluster_state:ok cluster_slots_assigned:16384 cluster_slots_ok:16384 cluster_known_nodes:3; do
+    printf '%s\n' "$info" | grep -Fxq "$field" || return 1
+  done
+}
+
+# A peer can still be converging when the slots have already been assigned.
+initial_info=$(cluster_info "$NODE1_PORT")
+if ! printf '%s\n' "$initial_info" | grep -Fxq 'cluster_slots_assigned:16384'; then
   redis_cli "$NODE1_PORT" cluster addslots $(seq 0 5460)
   redis_cli "$NODE2_PORT" cluster addslots $(seq 5461 10922)
   redis_cli "$NODE3_PORT" cluster addslots $(seq 10923 16383)
@@ -43,13 +51,21 @@ if ! cluster_ok; then
 fi
 
 for _ in $(seq 1 10); do
-  if cluster_ok; then
+  pending=""
+  for node_port in "$NODE1_PORT" "$NODE2_PORT" "$NODE3_PORT"; do
+    if ! node_ready "$node_port"; then
+      pending="$pending $node_port"
+    fi
+  done
+  if [ -z "$pending" ]; then
     exit 0
   fi
   sleep 2
 done
 
-echo "Redis TLS cluster at ${DT_IT_HOST_IP}:${NODE1_PORT} failed to become ready" >&2
-redis_cli "$NODE1_PORT" cluster nodes || true
-redis_cli "$NODE1_PORT" cluster info || true
+for node_port in $pending; do
+  echo "Redis TLS cluster node at ${DT_IT_HOST_IP}:${node_port} failed to become ready" >&2
+  redis_cli "$node_port" cluster nodes || true
+  redis_cli "$node_port" cluster info || true
+done
 exit 1

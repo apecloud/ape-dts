@@ -1,0 +1,25 @@
+{{ name }}:
+  image: {{ image | tojson }}
+  container_name: {{ name }}-it
+  depends_on:
+    - {{ server }}
+
+{% if accounts.admin is defined %}
+  environment:
+    MINIO_ROOT_USER: {{ accounts.admin.username | compose }}
+    MINIO_ROOT_PASSWORD: {{ accounts.admin.password | compose }}
+  entrypoint:
+    - sh
+    - -c
+    - |
+      until /usr/bin/mc alias set local http://{{ server }}:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"; do sleep 2; done
+      /usr/bin/mc mb --ignore-existing local/ln-test
+
+{% else %}
+  entrypoint:
+    - sh
+    - -c
+    - |
+      until /usr/bin/mc alias set local http://{{ server }}:9000 root Drds123456; do sleep 2; done
+      /usr/bin/mc mb --ignore-existing local/ln-test
+{% endif %}

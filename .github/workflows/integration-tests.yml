@@ -3,7 +3,6 @@ name: Integration Tests
 on:
   pull_request:
     branches: [main, "release-*"]
-    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - "**.md"
       - "docs/**"
@@ -23,48 +22,39 @@ env:
 
 jobs:
   discover:
-    name: Discover integration suites
+    name: Discover
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.pull_request.title, 'chore:') == false
     runs-on: ubuntu-latest
     outputs:
-      suites: ${{ steps.suites.outputs.suites }}
+      matrix: ${{ steps.suites.outputs.matrix }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          submodules: true
-
-      - name: Get integration suites from script
+          python-version: "3.12"
+      - name: Discover enabled suites
         id: suites
-        working-directory: dt-tests
+        working-directory: dt-tests/scripts
         run: |
-          suites_json="$(./scripts/run-integration-tests.sh --list-suites-json)"
-          echo "suites=${suites_json}" >> "$GITHUB_OUTPUT"
-          echo "Integration suites JSON: ${suites_json}"
-
-      - name: Print integration suites
-        run: echo '${{ steps.suites.outputs.suites }}'
+          make install check test
+          matrix=$(.venv/bin/python integration_test.py ci-matrix)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   integration-test:
-    name: "Integration / ${{ matrix.suite }}"
+    name: ${{ matrix.runner }}
     needs: discover
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.pull_request.title, 'chore:') == false
     runs-on: ubuntu-latest
     timeout-minutes: 90
-
     strategy:
       fail-fast: false
-      matrix:
-        suite: ${{ fromJSON(needs.discover.outputs.suites) }}
-
+      matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           submodules: true
 
-      - name: Use classic Docker image store for Redis 2.8
-        if: matrix.suite == 'redis_to_redis_2_8'
+      - name: Use classic Docker image store
+        if: matrix.classic_docker_image_store
         uses: docker/setup-docker-action@v5
         with:
           daemon-config: |
@@ -73,42 +63,86 @@ jobs:
                 "containerd-snapshotter": false
               }
             }
-
-      - name: Start required services
-        working-directory: dt-tests
-        run: ./scripts/run-integration-tests.sh --suite "${{ matrix.suite }}" --up --wait --keep-docker
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install integration runner
+        run: make -C dt-tests/scripts install
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify the repository toolchain before caching
+        run: |
+          # The repository pin can select a different toolchain from stable.
+          if ! (rustc -vV && cargo -V && rustup component list --installed); then
+            echo "::warning::Retrying the repository toolchain with a clean rustup home"
+            export RUSTUP_HOME="$RUNNER_TEMP/integration-rustup"
+            echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+            rustc -vV
+            cargo -V
+          fi
 
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           key: integration-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      - name: Run integration test suites
+        working-directory: dt-tests/scripts
+        env:
+          SUITE_RUNNER: ${{ matrix.runner }}
+        run: .venv/bin/python integration_test.py run "$SUITE_RUNNER" --run-dir ci --keep-going
 
-      - name: Run integration tests
-        working-directory: dt-tests
-        run: ./scripts/run-integration-tests.sh --suite "${{ matrix.suite }}" --test --runner nextest --keep-docker
-
-      - name: Dump container logs on failure
-        if: failure()
-        working-directory: dt-tests
-        run: ./scripts/run-integration-tests.sh --suite "${{ matrix.suite }}" --logs --keep-docker
-
-      - name: Upload integration logs
+      - name: Upload suite logs
+        id: logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: integration-logs-${{ matrix.suite }}
-          path: tmp/integration-logs
+          name: integration-logs-${{ matrix.runner }}
+          path: dt-tests/runs/ci/${{ matrix.runner }}/*/logs/
           if-no-files-found: ignore
 
-      - name: Stop services
+      - name: Save log artifact ID for the summary
+        if: always() && steps.logs.outputs.artifact-id != ''
+        env:
+          SUITE_RUNNER: ${{ matrix.runner }}
+          LOG_ID: ${{ steps.logs.outputs.artifact-id }}
+        run: echo "$LOG_ID" > "dt-tests/runs/ci/$SUITE_RUNNER/logs-id"
+
+      - name: Upload suite results
         if: always()
-        working-directory: dt-tests
-        run: ./scripts/run-integration-tests.sh --suite "${{ matrix.suite }}" --down
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-results-${{ matrix.runner }}
+          # Preserve the runner and suite directories when merging reports.
+          path: |
+            dt-tests/runs/ci/*/*/results/summary.json
+            dt-tests/runs/ci/*/resources.json
+            dt-tests/runs/ci/*/resources.csv
+            dt-tests/runs/ci/*/logs-id
+          if-no-files-found: ignore
+
+  summary:
+    name: Summary
+    needs: [discover, integration-test]
+    if: ${{ !cancelled() && needs.discover.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: integration-results-*
+          merge-multiple: true
+          path: dt-tests/runs/ci
+      - name: Summarize integration tests
+        working-directory: dt-tests/scripts
+        run: |
+          make install
+          .venv/bin/python integration_test.py ci-summary --run-dir ci >> "$GITHUB_STEP_SUMMARY"

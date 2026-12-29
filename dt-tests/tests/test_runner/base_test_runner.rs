@@ -44,9 +44,9 @@ impl BaseTestRunner {
         let test_dir = TestConfigUtil::get_absolute_path(relative_test_dir);
 
         let dst_task_config_file =
-            Self::generate_tmp_task_config_file(relative_test_dir, "task_config.ini");
+            Self::generate_tmp_task_config_file(relative_test_dir, "task_config.ini")?;
         let dst_struct_task_config_file =
-            Self::generate_tmp_task_config_file(relative_test_dir, "struct_task_config.ini");
+            Self::generate_tmp_task_config_file(relative_test_dir, "struct_task_config.ini")?;
 
         let (
             src_test_sqls,
@@ -75,27 +75,12 @@ impl BaseTestRunner {
     pub fn generate_tmp_task_config_file(
         relative_test_dir: &str,
         task_config_file: &str,
-    ) -> String {
-        let project_root = TestConfigUtil::get_project_root();
-        let test_dir = TestConfigUtil::get_absolute_path(relative_test_dir);
-        let src_task_config_file = format!("{}/{}", test_dir, task_config_file);
-
-        if !Self::check_path_exists(&src_task_config_file) {
-            return String::new();
+    ) -> anyhow::Result<String> {
+        let relative = format!("{relative_test_dir}/{task_config_file}");
+        if !Self::check_path_exists(&TestConfigUtil::get_absolute_path(&relative)) {
+            return Ok(String::new());
         }
-
-        let tmp_dir = format!("{}/tmp/{}", project_root, relative_test_dir);
-        let dst_task_config_file = format!("{}/{}", tmp_dir, task_config_file);
-
-        // Resolve connection placeholders before TaskConfig validates the
-        // generated file while updating relative paths.
-        TestConfigUtil::update_task_config_from_env(&src_task_config_file, &dst_task_config_file);
-        TestConfigUtil::update_file_paths_in_task_config(
-            &dst_task_config_file,
-            &dst_task_config_file,
-            &project_root,
-        );
-        dst_task_config_file
+        TestConfigUtil::prepare_task_config(&relative)
     }
 
     pub fn get_config(&self) -> TaskConfig {

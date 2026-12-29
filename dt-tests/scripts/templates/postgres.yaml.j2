@@ -1,0 +1,45 @@
+{% set admin = accounts.get("admin", {}) %}
+{% set username = admin.username | default("postgres") %}
+{{ name }}:
+  image: {{ image | tojson }}
+  ports:
+    - "{{ ports.postgres }}:5432"
+  environment:
+    POSTGRES_USER: {{ username | compose }}
+    POSTGRES_PASSWORD: {{ admin.password | default("postgres") | compose }}
+    POSTGRES_DB: postgres
+
+{% if tls %}
+  entrypoint: ["bash", "/usr/local/bin/start-postgresql-server-tls.sh"]
+  volumes:
+    - ./docker/tls:/tls:ro
+    - ./docker/postgres/start-postgresql-server-tls.sh:/usr/local/bin/start-postgresql-server-tls.sh:ro
+    - ./docker/postgres/pg_hba-tls.conf:/etc/postgresql/pg_hba-tls.conf:ro
+    - ./docker/postgres/20-create-postgresql-test-user-tls.sql:/docker-entrypoint-initdb.d/20-create-test-users-tls.sql:ro
+
+{% else %}
+  container_name: {{ name }}-it
+  command:
+    - postgres
+    - -c
+    - wal_level=logical
+    - -c
+    - max_wal_senders=10
+    - -c
+    - max_replication_slots=10
+{% if initdb | default(true) %}
+  volumes:
+    - ./docker/postgres/initdb.d:/docker-entrypoint-initdb.d:ro
+{% endif %}
+{% endif %}
+
+  healthcheck:
+{% if username == "postgres" %}
+    test: ["CMD-SHELL", "psql -U postgres -c 'SELECT 1'"]
+{% else %}
+    test: ["CMD-SHELL", "psql -U \"$$POSTGRES_USER\" -d postgres -c 'SELECT 1'"]
+{% endif %}
+    timeout: 5s
+    retries: {{ 24 if tls else 5 }}
+    start_period: 20s
+    interval: 5s

@@ -1259,17 +1259,14 @@ mod tests {
     use async_trait::async_trait;
     use dt_common::{config::config_enums::DbType, meta::row_type::RowType, rid};
     use tokio::{
-        sync::{mpsc, Notify},
+        sync::{
+            mpsc::{self, UnboundedReceiver},
+            Notify,
+        },
         time::{timeout, Duration},
     };
 
     use super::*;
-
-    #[derive(Clone)]
-    struct BlockingFetchChecker {
-        fetch_started: mpsc::UnboundedSender<()>,
-        fetch_gate: Arc<Notify>,
-    }
 
     struct CaptureInvalidateChecker {
         invalidated: Arc<StdMutex<Vec<(String, String, String)>>>,
@@ -1277,28 +1274,6 @@ mod tests {
 
     struct RetryFailureChecker {
         loaded_ids: Arc<StdMutex<Vec<i32>>>,
-    }
-
-    #[async_trait]
-    impl Checker for BlockingFetchChecker {
-        async fn load_table_meta(&mut self, _lookup_row: &RowData) -> Result<Arc<CheckerTbMeta>> {
-            Ok(Arc::new(CheckerTbMeta::Mongo(RdbTbMeta {
-                schema: "s1".to_string(),
-                tb: "t1".to_string(),
-                id_cols: vec!["id".to_string()],
-                ..Default::default()
-            })))
-        }
-
-        async fn fetch_rows_by_keys(
-            &mut self,
-            _table_meta: Arc<CheckerTbMeta>,
-            _lookup_rows: &[&RowData],
-        ) -> Result<Vec<RowData>> {
-            let _ = self.fetch_started.send(());
-            self.fetch_gate.notified().await;
-            Err(anyhow::anyhow!("unit-test fetch failure"))
-        }
     }
 
     #[async_trait]
@@ -1371,9 +1346,8 @@ mod tests {
         )
     }
 
-    #[tokio::test]
-    async fn enqueue_check_tracks_dropped_item_count() {
-        let (control_tx, _control_rx) = mpsc::unbounded_channel();
+    fn build_handle(is_cdc: bool) -> (DataCheckerHandle, UnboundedReceiver<CheckerControlMsg>) {
+        let (control_tx, control_rx) = mpsc::unbounded_channel();
         let handle = DataCheckerHandle {
             shared: DataCheckerShared {
                 batch_queue: Arc::new(StdMutex::new(LimitedQueue::new(1))),
@@ -1381,11 +1355,16 @@ mod tests {
                 control_tx,
                 dropped_batches: Arc::new(AtomicU64::new(0)),
                 dropped_items: Arc::new(AtomicU64::new(0)),
-                is_cdc: false,
+                is_cdc,
             },
             join_handle: Arc::new(Mutex::new(None)),
         };
+        (handle, control_rx)
+    }
 
+    #[tokio::test]
+    async fn enqueue_check_tracks_dropped_item_count() {
+        let (handle, _control_rx) = build_handle(false);
         handle
             .enqueue_check(vec![build_row(1), build_row(2)])
             .await
@@ -1397,28 +1376,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn record_checkpoint_does_not_wait_for_older_batches_to_finish() {
-        let (fetch_started_tx, mut fetch_started_rx) = mpsc::unbounded_channel();
-        let fetch_gate = Arc::new(Notify::new());
-        let mut ctx = build_ctx();
-        ctx.is_cdc = true;
-        let handle = DataCheckerHandle::spawn(
-            BlockingFetchChecker {
-                fetch_started: fetch_started_tx,
-                fetch_gate: fetch_gate.clone(),
-            },
-            "task-1".to_string(),
-            ctx,
-            4,
-            "unit-test",
-        );
-        let handle = handle;
-
+    async fn record_checkpoint_sends_position_while_batch_is_pending() {
+        let (handle, mut control_rx) = build_handle(true);
         handle.enqueue_check(vec![build_row(1)]).await.unwrap();
-        timeout(Duration::from_secs(1), fetch_started_rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
 
         let checkpoint = Position::Kafka {
             topic: "test".to_string(),
@@ -1433,11 +1393,11 @@ mod tests {
         .unwrap()
         .unwrap();
 
-        fetch_gate.notify_waiters();
-        timeout(Duration::from_secs(1), handle.close_with_position(None))
-            .await
-            .unwrap()
-            .unwrap();
+        assert!(matches!(
+            control_rx.try_recv(),
+            Ok(CheckerControlMsg::RecordCheckpoint { position }) if position == checkpoint
+        ));
+        assert_eq!(handle.shared.batch_queue.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -1,0 +1,127 @@
+{% set nodes = ports.values() | list %}
+{% set password = accounts.get("default", {}).password | default("") %}
+
+{% macro environment() %}
+  environment:
+    DT_IT_HOST_IP: ${DT_IT_HOST_IP:-}
+{% if password %}
+    REDISCLI_AUTH: {{ password | compose }}
+{% endif %}
+{% endmacro %}
+
+{% for node, p in ports.items() %}
+{{ name }}-{{ node }}:
+  image: {{ image | tojson }}
+  container_name: {{ name }}-{{ node }}-it
+  ports:
+    - "{{ p.client }}:6379"
+    - "{{ p.bus }}:16379"
+{{ environment() }}
+{% if tls %}
+  volumes:
+    - ./docker/tls:/tls:ro
+    - ./docker/redis/start-redis-cluster-node-tls.sh:/usr/local/bin/start-redis-cluster-node-tls.sh:ro
+  entrypoint: ["sh", "/usr/local/bin/start-redis-cluster-node-tls.sh"]
+  command: ["{{ p.client }}", "{{ p.bus }}"]
+  healthcheck:
+    test: [
+      "CMD", "redis-cli", "--tls",
+      "--cert", "/tls/client/client.crt",
+      "--key", "/tls/client/client.key",
+      "--cacert", "/tls/server/server-ca.crt",
+      "-h", "localhost", "-p", "6379", "-a", "123456", "ping"
+    ]
+    timeout: 5s
+    retries: 10
+    start_period: 10s
+    interval: 3s
+
+{% else %}
+  hostname: {{ name }}-{{ node }}
+  entrypoint:
+    - sh
+    - -c
+    - |
+      set -eu
+      exec redis-server \
+{% if password %}
+        --requirepass "$$REDISCLI_AUTH" --masterauth "$$REDISCLI_AUTH" \
+{% endif %}
+        --cluster-enabled yes \
+        --cluster-config-file nodes.conf \
+        --cluster-node-timeout 5000 \
+        --appendonly yes \
+        --cluster-announce-ip "$${DT_IT_HOST_IP:?DT_IT_HOST_IP is required}" \
+        --cluster-announce-port {{ p.client }} \
+        --cluster-announce-bus-port {{ p.bus }}
+{% endif %}
+
+{% endfor %}
+{{ name }}-init:
+  image: {{ image | tojson }}
+  container_name: {{ name }}-init-it
+  depends_on:
+{% for node, p in ports.items() %}
+    - {{ name }}-{{ node }}
+{% endfor %}
+{{ environment() }}
+{% if tls %}
+  volumes:
+    - ./docker/tls:/tls:ro
+    - ./docker/redis/initialize-redis-cluster-tls.sh:/usr/local/bin/initialize-redis-cluster-tls.sh:ro
+  entrypoint: ["sh", "/usr/local/bin/initialize-redis-cluster-tls.sh"]
+  command:
+    - "{{ nodes[0].client }}"
+    - "{{ nodes[1].client }}"
+    - "{{ nodes[2].client }}"
+    - "{{ nodes[1].bus }}"
+    - "{{ nodes[2].bus }}"
+
+{% else %}
+  entrypoint:
+    - sh
+    - -c
+    - |
+      set -eu
+
+      until redis-cli -h "$${DT_IT_HOST_IP:?DT_IT_HOST_IP is required}" -p {{ nodes[0].client }} ping \
+{% for p in nodes[1:-1] %}
+        && redis-cli -h "$${DT_IT_HOST_IP:?DT_IT_HOST_IP is required}" -p {{ p.client }} ping \
+{% endfor %}
+        && redis-cli -h "$${DT_IT_HOST_IP:?DT_IT_HOST_IP is required}" -p {{ nodes[-1].client }} ping; do
+        sleep 1
+      done
+
+      cluster_ok() {
+        redis-cli -h "$${DT_IT_HOST_IP:?DT_IT_HOST_IP is required}" -p {{ nodes[0].client }} cluster info 2>/dev/null | grep -q 'cluster_state:ok' \
+          && redis-cli -h "$${DT_IT_HOST_IP:?DT_IT_HOST_IP is required}" -p {{ nodes[0].client }} cluster info 2>/dev/null | grep -q 'cluster_slots_assigned:16384'
+      }
+
+      if ! cluster_ok; then
+        for _ in $(seq 1 10); do
+          if yes yes | redis-cli --cluster create \
+{% for p in nodes %}
+            "$${DT_IT_HOST_IP:?DT_IT_HOST_IP is required}":{{ p.client }} \
+{% endfor %}
+            --cluster-replicas 0; then
+            break
+          fi
+          sleep 2
+          if cluster_ok; then
+            break
+          fi
+        done
+      fi
+
+      for _ in $(seq 1 10); do
+        if cluster_ok; then
+          exit 0
+        fi
+        sleep 2
+      done
+
+      echo "redis cluster failed to become ready" >&2
+      redis-cli -h "$${DT_IT_HOST_IP:?DT_IT_HOST_IP is required}" -p {{ nodes[0].client }} cluster nodes || true
+      redis-cli -h "$${DT_IT_HOST_IP:?DT_IT_HOST_IP is required}" -p {{ nodes[0].client }} cluster info || true
+      exit 1
+{% endif %}

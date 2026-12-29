@@ -1,0 +1,45 @@
+{% set password = accounts.get("admin", {}).password | default("ApeDts_mssql_2022!") %}
+{{ name }}:
+  image: {{ image | tojson }}
+  ports:
+    - "{{ ports.mssql }}:1433"
+
+{% if tls %}
+  environment:
+    ACCEPT_EULA: "Y"
+    MSSQL_PID: Developer
+    MSSQL_SA_PASSWORD: {{ password | compose }}
+    MSSQL_MEMORY_LIMIT_MB: "2048"
+  volumes:
+    - ./docker/tls:/tls:ro
+    - ./docker/mssql/mssql-tls.conf:/var/opt/mssql/mssql.conf:ro
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$${MSSQL_SA_PASSWORD}" -C -Q 'SELECT 1'
+    timeout: 5s
+    retries: 24
+    start_period: 30s
+    interval: 5s
+
+{% else %}
+  container_name: {{ name }}-it
+  environment:
+    ACCEPT_EULA: "Y"
+    MSSQL_PID: Developer
+    MSSQL_SA_PASSWORD: {{ password | compose }}
+  volumes:
+    - ./docker/mssql/install-bigvariant.sql:/opt/ape-dts-mssql/install-bigvariant.sql:ro
+    - ./docker/mssql/start-with-bigvariant.sh:/opt/ape-dts-mssql/start-with-bigvariant.sh:ro
+  command: ["/bin/bash", "/opt/ape-dts-mssql/start-with-bigvariant.sh"]
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - >-
+        /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$${MSSQL_SA_PASSWORD}" -C -d model
+        -Q "IF TYPE_ID(N'dbo.BigVariant') IS NULL THROW 50000, 'BigVariant is not initialized', 1" || exit 1
+    timeout: 5s
+    retries: 24
+    start_period: 30s
+    interval: 5s
+{% endif %}

@@ -181,7 +181,7 @@ CREATE TABLE `match` (
 struct_it_mysql2mysql_1.expression_rows
 CREATE TABLE `expression_rows` (
   `id` int(11) NOT NULL,
-  `code` varchar(30) CHARACTER SET latin1 COLLATE latin1_bin DEFAULT NULL,
-  `val` varchar(30) CHARACTER SET latin1 COLLATE latin1_bin DEFAULT NULL,
+  `code` varchar(30) COLLATE latin1_bin DEFAULT NULL,
+  `val` varchar(30) COLLATE latin1_bin DEFAULT NULL,
   UNIQUE KEY `ordinary_uk` (`id`,`code`(5))
 ) ENGINE=InnoDB DEFAULT CHARSET=latin1 COLLATE=latin1_bin

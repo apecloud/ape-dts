@@ -1,0 +1,68 @@
+{% set admin = accounts.get("admin", {}) %}
+{% set url = "mongodb://$$MONGO_INITDB_ROOT_USERNAME:$$MONGO_INITDB_ROOT_PASSWORD@127.0.0.1:27017/admin" %}
+{% set check = "quit(db.adminCommand('ping').ok ? 0 : 1)" %}
+{{ name }}:
+  image: {{ image | tojson }}
+  container_name: {{ name }}-it
+  hostname: {{ name }}
+  environment:
+    MONGO_INITDB_ROOT_USERNAME: {{ admin.username | default("root") | compose }}
+    MONGO_INITDB_ROOT_PASSWORD: {{ admin.password | compose if admin else 123456 }}
+  ports:
+{% if ports.extra is defined %}
+    - "{{ ports.extra }}:27017"
+{% endif %}
+    - "{{ ports.mongo }}:27017"
+
+{% if tls %}
+  volumes:
+    - ./docker/mongo/20-create-mongo-dst-user.js:/docker-entrypoint-initdb.d/20-create-mongo-dst-user.js:ro
+    - ./docker/mongo/start-mongodb-standalone-tls.sh:/usr/local/bin/start-mongodb-standalone-tls.sh:ro
+    - ./docker/tls:/tls:ro
+  entrypoint: ["bash", "/usr/local/bin/start-mongodb-standalone-tls.sh"]
+  healthcheck:
+    test:
+      - CMD-SHELL
+{% if admin %}
+      - >-
+        mongosh "mongodb://127.0.0.1:27017/admin?tls=true&tlsInsecure=true"
+        --tlsCertificateKeyFile /tls/client/client.pem
+        -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD"
+        --quiet --eval "{{ check }}"
+{% else %}
+      - >-
+        if command -v mongosh >/dev/null 2>&1; then
+        mongosh "{{ url }}?tls=true&tlsInsecure=true" --tlsCertificateKeyFile /tls/client/client.pem
+        --quiet --eval "{{ check }}";
+        else mongo "{{ url }}?tls=true&tlsInsecure=true" --tlsCertificateKeyFile /tls/client/client.pem
+        --quiet --eval "{{ check }}"; fi
+{% endif %}
+    timeout: 5s
+    retries: 10
+    start_period: 20s
+    interval: 5s
+
+{% else %}
+  volumes:
+    - ./docker/mongo/20-create-mongo-dst-user.js:/docker-entrypoint-initdb.d/20-create-mongo-dst-user.js:ro
+  command: mongod --bind_ip_all
+  healthcheck:
+    test:
+      - CMD-SHELL
+{% if admin %}
+      - >-
+        mongosh "mongodb://127.0.0.1:27017/admin"
+        -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD"
+        --quiet --eval "{{ check }}"
+{% else %}
+      - >-
+        if command -v mongosh >/dev/null 2>&1; then
+        mongosh "{{ url }}" --quiet --eval "{{ check }}";
+        else mongo admin -u $$MONGO_INITDB_ROOT_USERNAME -p $$MONGO_INITDB_ROOT_PASSWORD
+        --quiet --eval "{{ check }}"; fi
+{% endif %}
+    timeout: 5s
+    retries: 5
+    start_period: 20s
+    interval: 5s
+{% endif %}

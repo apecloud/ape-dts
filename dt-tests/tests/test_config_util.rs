@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use anyhow::Context;
 use dt_common::config::{
     extractor_config::ExtractorConfig, ini_loader::IniLoader, resumer_config::ResumerConfig,
     sinker_config::SinkerConfig, task_config::TaskConfig,
@@ -18,6 +19,7 @@ const RUNTIME: &str = "runtime";
 const RESUMER: &str = "resumer";
 const PROCESSOR: &str = "processor";
 const TEST_PROJECT: &str = "dt-tests";
+const RUN_DIR: &str = "APE_DTS_INTEGRATION_TEST_RUN_DIR";
 
 #[allow(dead_code)]
 impl TestConfigUtil {
@@ -39,13 +41,46 @@ impl TestConfigUtil {
     }
 
     pub fn load_task_config(relative_config_file: &str) -> anyhow::Result<TaskConfig> {
-        let project_root = Self::get_project_root();
-        let src_config_file = Self::get_absolute_path(relative_config_file);
-        let dst_config_file = format!("{project_root}/tmp/{relative_config_file}");
+        TaskConfig::new(&Self::prepare_task_config(relative_config_file)?)
+    }
 
-        Self::update_task_config_from_env(&src_config_file, &dst_config_file);
-        Self::update_file_paths_in_task_config(&dst_config_file, &dst_config_file, &project_root);
-        TaskConfig::new(&dst_config_file)
+    pub fn prepare_task_config(relative: &str) -> anyhow::Result<String> {
+        let project_root = Self::get_project_root();
+        let dst = match env::var_os(RUN_DIR) {
+            Some(dir) => Self::copy_rendered_task(Path::new(&dir), Path::new(relative))?,
+            None => {
+                let dst = format!("{project_root}/tmp/{relative}");
+                Self::update_task_config_from_env(&Self::get_absolute_path(relative), &dst);
+                dst
+            }
+        };
+        Self::update_file_paths_in_task_config(&dst, &dst, &project_root);
+        Ok(dst)
+    }
+
+    // Runners update CDC positions and TLS options. Keep the rendered input immutable.
+    fn copy_rendered_task(dir: &Path, relative: &Path) -> anyhow::Result<String> {
+        anyhow::ensure!(
+            dir.is_absolute(),
+            "{RUN_DIR} must be an absolute suite directory"
+        );
+        anyhow::ensure!(
+            !relative.as_os_str().is_empty()
+                && relative
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_))),
+            "invalid relative task path: {}",
+            relative.display()
+        );
+        let src = dir.join("tasks").join(relative);
+        let dst = dir
+            .join("tmp")
+            .join(std::process::id().to_string())
+            .join(relative);
+        fs::create_dir_all(dst.parent().context("missing task directory")?)?;
+        fs::copy(&src, &dst)
+            .with_context(|| format!("cannot copy rendered task {}", src.display()))?;
+        Ok(dst.to_str().context("invalid task path")?.to_owned())
     }
 
     // result: (absolute_sub_path, sub_path_dir_name)
@@ -262,6 +297,40 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn rendered_tasks_use_private_working_copies() {
+        let dir = env::temp_dir().join(format!("ape-dts-rendered-{}", process::id()));
+        let relative = Path::new("case/task_config.ini");
+        let src = dir.join("tasks").join(relative);
+        fs::create_dir_all(src.parent().unwrap()).unwrap();
+        fs::write(&src, "[extractor]\nurl=redis://localhost:1234\n").unwrap();
+
+        let dst = TestConfigUtil::copy_rendered_task(&dir, relative).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), fs::read(&src).unwrap());
+        fs::write(&dst, "runtime overrides").unwrap();
+        assert!(fs::read_to_string(&src).unwrap().contains("localhost:1234"));
+
+        fs::remove_file(&src).unwrap();
+        let error = TestConfigUtil::copy_rendered_task(&dir, relative).unwrap_err();
+        assert!(error.to_string().contains(src.to_str().unwrap()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_run_and_task_paths() {
+        for (dir, task) in [
+            ("relative", "task_config.ini"),
+            ("/run", "../case.ini"),
+            ("/run", "/case.ini"),
+        ] {
+            let error =
+                TestConfigUtil::copy_rendered_task(Path::new(dir), Path::new(task)).unwrap_err();
+            assert!(
+                error.to_string().contains("absolute") || error.to_string().contains("relative")
+            );
+        }
+    }
 
     #[test]
     fn resolves_processor_path_before_loading_task_config() {

@@ -1,0 +1,7 @@
+{{ name }}:
+  image: {{ image | tojson }}
+  container_name: {{ name }}-it
+  ports:
+    - "{{ ports.mysql }}:9030"
+    - "{{ ports.http }}:8030"
+    - "{{ ports.be }}:8040"

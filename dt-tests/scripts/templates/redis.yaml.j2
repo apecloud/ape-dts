@@ -1,0 +1,56 @@
+{% set password = accounts.get("default", {}).password | default("") %}
+{{ name }}:
+  image: {{ image | tojson }}
+  container_name: {{ name }}-it
+  ports:
+    - "{{ ports.client }}:6379"
+
+{% if tls %}
+  volumes:
+    - ./docker/tls:/tls:ro
+    - ./docker/redis/start-redis-server-tls.sh:/usr/local/bin/start-redis-server-tls.sh:ro
+  entrypoint: ["sh", "/usr/local/bin/start-redis-server-tls.sh"]
+  command: []
+  healthcheck:
+    test: [
+      "CMD", "redis-cli", "--tls",
+      "--cert", "/tls/client/client.crt",
+      "--key", "/tls/client/client.key",
+      "--cacert", "/tls/server/server-ca.crt",
+      "-h", "localhost", "-p", "6379", "-a", "123456", "ping"
+    ]
+    timeout: 5s
+    retries: 10
+    start_period: 10s
+    interval: 3s
+
+{% elif password %}
+  command: [
+    "redis-server", "--requirepass", {{ password | compose }},
+    "--save", "60", "1", "--loglevel", "warning"
+  ]
+  healthcheck:
+    test: ["CMD", "redis-cli", "-a", {{ password | compose }}, "ping"]
+    timeout: 5s
+    retries: 5
+    start_period: 10s
+    interval: 3s
+
+{% elif accounts.default is defined or version == "2.8" %}
+  command: redis-server --save 60 1 --loglevel warning
+  healthcheck:
+    test: ["CMD", "redis-cli", "ping"]
+    timeout: 5s
+    retries: 5
+    start_period: 10s
+    interval: 3s
+
+{% else %}
+  command: redis-server --requirepass 123456 --save 60 1 --loglevel warning
+  healthcheck:
+    test: ["CMD", "redis-cli", "-a", "123456", "ping"]
+    timeout: 5s
+    retries: 5
+    start_period: 10s
+    interval: 3s
+{% endif %}
