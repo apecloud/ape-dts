@@ -42,6 +42,12 @@ url=mysql://user1:abc%25%24%23%3F%40@127.0.0.1:3307?ssl-mode=disabled
 通过 `username`、`password` 单独配置的账号密码会由 DTS 做百分号编码后合并进 URL。设置
 `ssl_mode` 后，`ssl_ca_path` 仍是可选项；是否必须提供 CA 取决于校验模式和服务端 TLS 配置。
 
+## MySQL 和 PostgreSQL TCP keepalive
+
+SQLx 连接默认在空闲 90 秒后发送首次探测。探测未收到响应时，每隔 75 秒再次探测，重试次数为 9。
+PostgreSQL URL 可通过 `keepalives_idle`、`keepalives_interval` 和 `keepalives_count` 分别覆盖默认值，
+也可通过 `keepalives=0` 关闭探测。这些设置不影响 CDC 复制流。
+
 ## TLS 配置
 
 `ssl_mode` 控制客户端对 TLS 连接及服务端证书的要求：
