@@ -1,10 +1,7 @@
-use std::{str::FromStr, time::Duration};
+use std::time::Duration;
 
 use anyhow::{bail, Ok};
-use sqlx::{
-    mysql::{MySqlConnectOptions, MySqlPoolOptions},
-    MySql, Pool,
-};
+use sqlx::{mysql::MySqlPoolOptions, MySql, Pool};
 
 use super::mysql_meta_fetcher::MysqlMetaFetcher;
 use crate::{
@@ -12,6 +9,7 @@ use crate::{
     log_error, log_info,
     meta::ddl_meta::{ddl_data::DdlData, ddl_type::DdlType},
     resource::RID,
+    utils::sqlx_util::SqlxUtil,
 };
 
 #[derive(Clone)]
@@ -46,7 +44,7 @@ impl MysqlDbEngineMetaCenter {
             &ddl_data.query
         );
         // create a tmp connection with database since sqlx conn pool does NOT support `USE db`
-        let mut conn_options = MySqlConnectOptions::from_str(&self.url)?;
+        let mut conn_options = SqlxUtil::mysql_connect_options(&self.url)?;
         if !db.is_empty() {
             match ddl_data.ddl_type {
                 DdlType::CreateDatabase | DdlType::DropDatabase | DdlType::AlterDatabase => {}

@@ -43,6 +43,13 @@ Credentials configured through `username` and `password` are percent-encoded and
 by DTS. If `ssl_mode` is set, `ssl_ca_path` is optional unless the selected verification mode and
 server setup require a CA certificate.
 
+## MySQL and PostgreSQL TCP keepalive
+
+By default, SQLx connections send the first keepalive probe after 90 seconds of inactivity.
+If a probe goes unanswered, the next probe follows after 75 seconds. The retry count is 9.
+PostgreSQL URLs can override individual values with `keepalives_idle`, `keepalives_interval`, and
+`keepalives_count`, or disable keepalive with `keepalives=0`. These settings do not affect CDC replication streams.
+
 ## TLS Options
 
 `ssl_mode` controls the client's TLS requirements and verification of the server:

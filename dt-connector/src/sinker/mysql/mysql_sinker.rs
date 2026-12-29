@@ -1,4 +1,4 @@
-use std::{cmp, str::FromStr, sync::Arc, time::Duration};
+use std::{cmp, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use async_trait::async_trait;
@@ -17,12 +17,9 @@ use dt_common::{
         row_type::RowType,
     },
     resource::RID,
-    utils::limit_queue::LimitedQueue,
+    utils::{limit_queue::LimitedQueue, sqlx_util::SqlxUtil},
 };
-use sqlx::{
-    mysql::{MySqlConnectOptions, MySqlPoolOptions},
-    MySql, Pool, TcpKeepalive,
-};
+use sqlx::{mysql::MySqlPoolOptions, MySql, Pool};
 use tokio::{sync::RwLock, time::Instant};
 
 use crate::sinker::checkable_sinker::CheckableSink;
@@ -88,8 +85,7 @@ impl Sinker for MysqlSinker {
                 self.url.as_str(),
                 &self.connection_auth,
             )?;
-            let mut conn_options = MySqlConnectOptions::from_str(final_url.as_str())?
-                .tcp_keepalive(TcpKeepalive::new());
+            let mut conn_options = SqlxUtil::mysql_connect_options(&final_url)?;
             if !db.is_empty() {
                 match ddl_data.ddl_type {
                     DdlType::CreateDatabase | DdlType::DropDatabase | DdlType::AlterDatabase => {}
