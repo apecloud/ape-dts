@@ -34,7 +34,7 @@ use dt_common::{
     monitor::FlushableMonitor,
     rdb_filter::RdbFilter,
     system_dbs::SystemDb,
-    utils::sql_util::SqlUtil,
+    utils::{sql_util::SqlUtil, sqlx_util::SqlxUtil},
 };
 use dt_connector::{
     checker::CheckerStateStore,
@@ -89,7 +89,7 @@ impl TaskUtil {
         let final_url = ConnectionAuthConfig::merge_url_with_auth(url, connection_auth)?;
 
         // The default character set is `utf8mb4`
-        let mut conn_options = SqlUtil::mysql_connect_options(&final_url)?
+        let mut conn_options = SqlxUtil::mysql_connect_options(&final_url)?
             .log_statements(log::LevelFilter::Debug)
             .log_slow_statements(log::LevelFilter::Debug, Duration::from_secs(1));
 
@@ -171,7 +171,7 @@ impl TaskUtil {
     ) -> anyhow::Result<Pool<Postgres>> {
         let final_url = ConnectionAuthConfig::merge_url_with_auth(url, connection_auth)?;
 
-        let mut conn_options = SqlUtil::pg_connect_options(&final_url)?
+        let mut conn_options = SqlxUtil::pg_connect_options(&final_url)?
             .log_statements(log::LevelFilter::Debug)
             .log_slow_statements(log::LevelFilter::Debug, Duration::from_secs(1));
 

@@ -7,7 +7,7 @@ use crate::{
     config::{config_enums::ConflictPolicyEnum, connection_auth_config::ConnectionAuthConfig},
     log_error, log_info,
     meta::ddl_meta::{ddl_data::DdlData, ddl_type::DdlType},
-    utils::sql_util::SqlUtil,
+    utils::sqlx_util::SqlxUtil,
 };
 
 use super::mysql_meta_fetcher::MysqlMetaFetcher;
@@ -44,7 +44,7 @@ impl MysqlDbEngineMetaCenter {
             &ddl_data.query
         );
         // create a tmp connection with database since sqlx conn pool does NOT support `USE db`
-        let mut conn_options = SqlUtil::mysql_connect_options(&self.url)?;
+        let mut conn_options = SqlxUtil::mysql_connect_options(&self.url)?;
         if !db.is_empty() {
             match ddl_data.ddl_type {
                 DdlType::CreateDatabase | DdlType::DropDatabase | DdlType::AlterDatabase => {}

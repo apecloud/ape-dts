@@ -15,7 +15,7 @@ use dt_common::{
     log_info,
     meta::position::{aggregator::redis::RedisPositionAggregator, Position},
     meta::redis::{cluster_node::ClusterNode, command::key_parser::KeyParser},
-    utils::{redis_util::RedisUtil, sql_util::SqlUtil},
+    utils::{redis_util::RedisUtil, sqlx_util::SqlxUtil},
 };
 
 pub struct ResumerUtil {}
@@ -64,7 +64,7 @@ impl ResumerUtil {
 
         match db_type {
             DbType::Mysql => {
-                let mut conn_options = SqlUtil::mysql_connect_options(&final_url)
+                let mut conn_options = SqlxUtil::mysql_connect_options(&final_url)
                     .context("failed to parse MySQL connection URL")?;
 
                 if let Some(ssl) = connection_auth.ssl_config() {
@@ -82,7 +82,7 @@ impl ResumerUtil {
                 Ok(ResumerDbPool::MySql(pool))
             }
             DbType::Pg => {
-                let mut conn_options = SqlUtil::pg_connect_options(&final_url)
+                let mut conn_options = SqlxUtil::pg_connect_options(&final_url)
                     .context("failed to parse PostgreSQL connection URL")?;
 
                 if let Some(ssl) = connection_auth.ssl_config() {

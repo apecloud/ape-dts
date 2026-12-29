@@ -22,7 +22,7 @@ use dt_common::{
         row_data::RowData,
         row_type::RowType,
     },
-    utils::{limit_queue::LimitedQueue, sql_util::SqlUtil},
+    utils::{limit_queue::LimitedQueue, sqlx_util::SqlxUtil},
 };
 
 #[derive(Clone)]
@@ -82,7 +82,7 @@ impl Sinker for MysqlSinker {
                 self.url.as_str(),
                 &self.connection_auth,
             )?;
-            let mut conn_options = SqlUtil::mysql_connect_options(&final_url)?;
+            let mut conn_options = SqlxUtil::mysql_connect_options(&final_url)?;
             if !db.is_empty() {
                 match ddl_data.ddl_type {
                     DdlType::CreateDatabase | DdlType::DropDatabase | DdlType::AlterDatabase => {}

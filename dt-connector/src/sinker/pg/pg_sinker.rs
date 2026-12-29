@@ -21,7 +21,7 @@ use dt_common::{
         row_data::RowData,
         row_type::RowType,
     },
-    utils::{limit_queue::LimitedQueue, sql_util::SqlUtil},
+    utils::{limit_queue::LimitedQueue, sqlx_util::SqlxUtil},
 };
 
 #[derive(Clone)]
@@ -80,7 +80,7 @@ impl Sinker for PgSinker {
                 self.url.as_str(),
                 &self.connection_auth,
             )?;
-            let mut conn_options = SqlUtil::pg_connect_options(&final_url)?;
+            let mut conn_options = SqlxUtil::pg_connect_options(&final_url)?;
             let mut pool_options = PgPoolOptions::new().max_connections(1);
             if let Some(ssl) = self.connection_auth.ssl_config() {
                 conn_options = ssl.apply_pg(conn_options);
