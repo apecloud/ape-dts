@@ -1,11 +1,8 @@
-use std::{cmp, str::FromStr, sync::Arc};
+use std::{cmp, sync::Arc};
 
 use anyhow::Context;
 use async_trait::async_trait;
-use sqlx::{
-    postgres::{PgConnectOptions, PgPoolOptions},
-    Executor, Pool, Postgres,
-};
+use sqlx::{postgres::PgPoolOptions, Executor, Pool, Postgres};
 use tokio::{sync::RwLock, time::Instant};
 
 use crate::sinker::checkable_sinker::CheckableSink;
@@ -24,7 +21,7 @@ use dt_common::{
         row_data::RowData,
         row_type::RowType,
     },
-    utils::limit_queue::LimitedQueue,
+    utils::{limit_queue::LimitedQueue, sqlx_util::SqlxUtil},
 };
 
 #[derive(Clone)]
@@ -83,12 +80,7 @@ impl Sinker for PgSinker {
                 self.url.as_str(),
                 &self.connection_auth,
             )?;
-            let mut conn_options = PgConnectOptions::from_str(final_url.as_str())?;
-            let tcp_keepalive = conn_options
-                .get_tcp_keepalive()
-                .copied()
-                .unwrap_or_default();
-            conn_options = conn_options.tcp_keepalive(tcp_keepalive);
+            let mut conn_options = SqlxUtil::pg_connect_options(&final_url)?;
             let mut pool_options = PgPoolOptions::new().max_connections(1);
             if let Some(ssl) = self.connection_auth.ssl_config() {
                 conn_options = ssl.apply_pg(conn_options);
