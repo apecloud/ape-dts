@@ -1,13 +1,12 @@
-use std::{str::FromStr, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use anyhow::bail;
 use futures::{future::join_all, TryStreamExt};
 use mongodb::{bson::doc, options::ClientOptions};
 use opendal::Operator;
 use sqlx::{
-    mysql::{MySqlConnectOptions, MySqlPoolOptions},
-    postgres::{PgConnectOptions, PgPoolOptions},
-    ConnectOptions, Executor, MySql, Pool, Postgres, Row, TcpKeepalive,
+    mysql::MySqlPoolOptions, postgres::PgPoolOptions, ConnectOptions, Executor, MySql, Pool,
+    Postgres, Row,
 };
 
 use dt_common::{
@@ -89,10 +88,8 @@ impl TaskUtil {
     ) -> anyhow::Result<Pool<MySql>> {
         let final_url = ConnectionAuthConfig::merge_url_with_auth(url, connection_auth)?;
 
-        let mut conn_options = MySqlConnectOptions::from_str(&final_url)?;
         // The default character set is `utf8mb4`
-        conn_options = conn_options
-            .tcp_keepalive(TcpKeepalive::new())
+        let mut conn_options = SqlUtil::mysql_connect_options(&final_url)?
             .log_statements(log::LevelFilter::Debug)
             .log_slow_statements(log::LevelFilter::Debug, Duration::from_secs(1));
 
@@ -174,13 +171,7 @@ impl TaskUtil {
     ) -> anyhow::Result<Pool<Postgres>> {
         let final_url = ConnectionAuthConfig::merge_url_with_auth(url, connection_auth)?;
 
-        let mut conn_options = PgConnectOptions::from_str(&final_url)?;
-        let tcp_keepalive = conn_options
-            .get_tcp_keepalive()
-            .copied()
-            .unwrap_or_default();
-        conn_options = conn_options
-            .tcp_keepalive(tcp_keepalive)
+        let mut conn_options = SqlUtil::pg_connect_options(&final_url)?
             .log_statements(log::LevelFilter::Debug)
             .log_slow_statements(log::LevelFilter::Debug, Duration::from_secs(1));
 

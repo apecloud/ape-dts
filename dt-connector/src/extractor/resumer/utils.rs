@@ -1,13 +1,10 @@
-use std::{str::FromStr, time::Duration};
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use mongodb::options::ClientOptions;
 use redis::Connection;
 use serde::{Deserialize, Serialize};
-use sqlx::{
-    mysql::{MySqlConnectOptions, MySqlPoolOptions},
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
+use sqlx::{mysql::MySqlPoolOptions, postgres::PgPoolOptions};
 
 use crate::extractor::resumer::{
     RedisResumerConn, ResumerDbPool, ResumerType, DEFAULT_POSITION_KEY, DEFAULT_RESUMER_SCHEMA,
@@ -18,7 +15,7 @@ use dt_common::{
     log_info,
     meta::position::{aggregator::redis::RedisPositionAggregator, Position},
     meta::redis::{cluster_node::ClusterNode, command::key_parser::KeyParser},
-    utils::redis_util::RedisUtil,
+    utils::{redis_util::RedisUtil, sql_util::SqlUtil},
 };
 
 pub struct ResumerUtil {}
@@ -67,7 +64,7 @@ impl ResumerUtil {
 
         match db_type {
             DbType::Mysql => {
-                let mut conn_options = MySqlConnectOptions::from_str(&final_url)
+                let mut conn_options = SqlUtil::mysql_connect_options(&final_url)
                     .context("failed to parse MySQL connection URL")?;
 
                 if let Some(ssl) = connection_auth.ssl_config() {
@@ -85,7 +82,7 @@ impl ResumerUtil {
                 Ok(ResumerDbPool::MySql(pool))
             }
             DbType::Pg => {
-                let mut conn_options = PgConnectOptions::from_str(&final_url)
+                let mut conn_options = SqlUtil::pg_connect_options(&final_url)
                     .context("failed to parse PostgreSQL connection URL")?;
 
                 if let Some(ssl) = connection_auth.ssl_config() {
