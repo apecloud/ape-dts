@@ -10,8 +10,8 @@
 | :--------------- | :----------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------- | :--- |
 | do_dbs           | 需同步的库/schema               | db_1,db_2*,\`db*&#\`                                                                                                                 | -    |
 | ignore_dbs       | 需排除的库/schema           | db_1,db_2*,\`db*&#\`                                                                                                                 | -    |
-| do_tbs           | 需同步的表               | db_1.tb_1,db_2*.tb_2*,\`db*&#\`.\`tb*&#\`                                                                                            | -    |
-| ignore_tbs       | 需排除的表           | db_1.tb_1,db_2*.tb_2*,\`db*&#\`.\`tb*&#\`                                                                                            | -    |
+| do_tbs           | 需同步的表或 Redis RDB Key               | db_1.tb_1,db_2*.tb_2*,\`db*&#\`.\`tb*&#\`                                                                                            | -    |
+| ignore_tbs       | 需排除的表或 Redis RDB Key               | db_1.tb_1,db_2*.tb_2*,\`db*&#\`.\`tb*&#\`                                                                                            | -    |
 | ignore_cols      | 某些表需过滤的列                           | json:[{"db":"db_1","tb":"tb_1","ignore_cols":["f_2","f_3"]},{"db":"db_2","tb":"tb_2","ignore_cols":["f_3"]}]                         | -    |
 | do_events        | 需同步的事件                               | insert、update、delete                                                                                                               | \*   |
 | do_ddls          | 需同步的 ddl，适用于 mysql cdc 任务        | create_database,drop_database,alter_database,create_table,drop_table,truncate_table,rename_table,alter_table,create_index,drop_index | -    |
@@ -62,6 +62,18 @@
 如果表名/库名包含特殊字符，需要用相应的转义符括起来。
 
 适用范围：do_dbs，ignore_dbs，do_tbs，ignore_tbs。
+
+### Redis Key 过滤
+
+Redis 在[读取 RDB](config.md#redis-key-过滤) 时将 `do_tbs` 和 `ignore_tbs` 作为 `db.key` 规则。使用旧版配置校验所有库并跳过 5 号库的心跳时，可直接配置以下字段。
+
+```ini
+[filter]
+do_dbs=*
+ignore_tbs=5.ape_dts_heartbeat_key
+```
+
+Redis Cluster 可使用 `ignore_tbs=0.ape_dts_heartbeat_key{*}`。旧版白名单取并集，只校验 0 号库的 `user*` 时，配置 `do_tbs=0.user*` 并留空 `do_dbs`。CDC 忽略 Key 规则，需要通过 `do_dbs` 单独指定增量范围。旧版本会忽略 Redis 的 `do_tbs` 和 `ignore_tbs`，升级前请检查已有配置中的非空值。
 
 ## [router]
 

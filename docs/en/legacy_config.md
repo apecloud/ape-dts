@@ -10,8 +10,8 @@ The `[filter]` keys `do_events`, `do_ddls`, `do_dcls`, `do_structures` and `igno
 | ---------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------- |
 | do_dbs           | databases to be synced                      | db_1,db_2*,db*&#                                                                                                                     | -       |
 | ignore_dbs       | databases to be filtered                | db_1,db_2*,db*&#                                                                                                                     | -       |
-| do_tbs           | tables to be synced                         | db_1.tb_1,db_2*.tb_2*,db*&#.tb*&#                                                                                                    | -       |
-| ignore_tbs       | tables to be filtered                   | db_1.tb_1,db_2*.tb_2*,db*&#.tb*&#                                                                                                    | -       |
+| do_tbs           | tables or Redis RDB keys to include         | db_1.tb_1,db_2*.tb_2*,db*&#.tb*&#                                                                                                    | -       |
+| ignore_tbs       | tables or Redis RDB keys to exclude         | db_1.tb_1,db_2*.tb_2*,db*&#.tb*&#                                                                                                    | -       |
 | ignore_cols      | table columns to be filtered                                         | json:[{"db":"db_1","tb":"tb_1","ignore_cols":["f_2","f_3"]},{"db":"db_2","tb":"tb_2","ignore_cols":["f_3"]}]                         | -       |
 | do_events        | events to be synced                                                  | insert,update,delete                                                                                                                 | \*      |
 | do_ddls          | ddls to be synced, for mysql cdc tasks                               | create_database,drop_database,alter_database,create_table,drop_table,truncate_table,rename_table,alter_table,create_index,drop_index | -       |
@@ -64,6 +64,18 @@ Only `r#...#` declares a regular expression, for example `do_tbs=inventory.r#ord
 Names should be enclosed in escape characters if there are special characters.
 
 Used in: do_dbs, ignore_dbs, do_tbs and ignore_tbs.
+
+### Redis key filtering
+
+Redis reads `do_tbs` and `ignore_tbs` as `db.key` patterns during [RDB extraction](config.md#redis-key-filtering). To check all databases except the heartbeat in DB 5, keep the legacy configuration and set the following fields.
+
+```ini
+[filter]
+do_dbs=*
+ignore_tbs=5.ape_dts_heartbeat_key
+```
+
+For Redis Cluster use `ignore_tbs=0.ape_dts_heartbeat_key{*}`. The legacy include rules form a union. To select only `0.user*`, set `do_tbs=0.user*` and leave `do_dbs` empty. CDC ignores key rules, so configure `do_dbs` explicitly for incremental replication. Before upgrading, check any existing Redis `do_tbs` and `ignore_tbs` values, which earlier versions ignored.
 
 ## [router]
 

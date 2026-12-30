@@ -36,6 +36,35 @@ mod test {
 
     #[tokio::test]
     #[serial]
+    async fn cdc_key_filter_to_cluster_test() {
+        TestBase::run_redis_cdc_test(
+            "redis_to_redis/cdc/7_0/key_filter_to_cluster_test",
+            2000,
+            3000,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn cdc_key_filter_mixed_keys_test() {
+        TestBase::run_redis_cdc_test(
+            "redis_to_redis/cdc/7_0/key_filter_mixed_keys_test",
+            2000,
+            3000,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn cdc_key_filter_flushdb_test() {
+        TestBase::run_redis_cdc_test("redis_to_redis/cdc/7_0/key_filter_flushdb_test", 2000, 3000)
+            .await;
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn cdc_to_cluster_test() {
         TestBase::run_redis_cdc_test("redis_to_redis/cdc/7_0/to_cluster_test", 2000, 3000).await;
     }

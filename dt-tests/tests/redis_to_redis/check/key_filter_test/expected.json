@@ -1,0 +1,7 @@
+{
+  "checked_count": 4,
+  "miss": ["0:user:missing", "0:hex:62696e3aff"],
+  "diff": {"0:user:changed": ["value"]},
+  "target_db": "3",
+  "value_details": {"0:user:changed": ["source", "target"]}
+}

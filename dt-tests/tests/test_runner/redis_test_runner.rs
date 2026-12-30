@@ -11,6 +11,7 @@ use dt_common::{
     },
     error::{DtError, DtErrorContextExt, Stage},
     filter::DtFilter,
+    resource::ResourceKind,
     utils::{
         redis_util::RedisUtil,
         sql_util::{CharEscapePair, InnerEscapeMode, SqlUtil},
@@ -78,6 +79,10 @@ impl RedisTestRunner {
 
         let config = TaskConfig::new(&base.task_config_file).unwrap();
         let router = config.build_router()?;
+        let mut filter = DtFilter::from_config(&config.filter, DbType::Redis)?;
+        if matches!(config.extractor, ExtractorConfig::RedisCdc { .. }) {
+            filter.remove_resource_filter(ResourceKind::Key);
+        }
 
         let src_conn = match config.extractor {
             ExtractorConfig::RedisSnapshot {
@@ -122,7 +127,6 @@ impl RedisTestRunner {
         };
 
         let redis_util = RedisTestUtil::new(escape_pairs);
-        let filter = DtFilter::from_config(&config.filter, DbType::Redis)?;
         Ok(Self {
             base,
             src_conn,
@@ -152,6 +156,7 @@ impl RedisTestRunner {
 
         self.execute_test_sqls()?;
         self.base.start_task().await?;
+        self.execute_target_test_sqls();
         self.compare_all_data()
     }
 
@@ -169,6 +174,7 @@ impl RedisTestRunner {
 
         self.execute_test_sqls()?;
         TimeUtil::sleep_millis(parse_millis).await;
+        self.execute_target_test_sqls();
         self.compare_all_data()?;
 
         self.base.abort_task(&task).await
@@ -347,7 +353,6 @@ impl RedisTestRunner {
     }
 
     fn check_expire(&mut self, db: &str, keys: &[String]) {
-        let filtered = self.filter.filter(rid!(db)).unwrap();
         for key in keys {
             let cmd = format!("PTTL {}", self.redis_util.escape_key(key));
             let started = std::time::Instant::now();
@@ -366,7 +371,7 @@ impl RedisTestRunner {
             };
             let src_expire = get_expire(src_result);
             let dst_expire = get_expire(dst_result);
-            if filtered {
+            if self.filter.filter(rid!(db, key)).unwrap() {
                 assert_eq!(
                     dst_expire, -2,
                     "filtered key must be absent: db={db}, key={key}"
@@ -400,7 +405,7 @@ impl RedisTestRunner {
             let dst_node_conn = self.dst_conn.get_node_conn_by_key(key);
             let dst_kvs = self.redis_util.get_hash_entry(dst_node_conn, key);
             println!("compare hash entries for db={db}, key={key}");
-            if self.filter.filter(rid!(db)).unwrap() {
+            if self.filter.filter(rid!(db, key)).unwrap() {
                 println!("filtered, db: {}, key: {}", db, key);
                 assert_eq!(dst_kvs.len(), 0);
             } else {
@@ -526,7 +531,7 @@ impl RedisTestRunner {
         };
 
         println!("compare results for cmd: {cmd}");
-        if self.filter.filter(rid!(db)).unwrap() {
+        if self.filter.filter(rid!(db, key)).unwrap() {
             println!("filtered, db: {}, key: {}", db, key);
             match dst_to_compare {
                 Value::Array(v) | Value::Set(v) => assert_eq!(v, &[]),

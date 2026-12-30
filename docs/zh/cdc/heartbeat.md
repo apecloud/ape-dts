@@ -21,12 +21,14 @@ exclude=test_db_1.ape_dts_heartbeat
 
 ```
 
-- 对于 Redis，请参考：dt-tests/tests/redis_to_redis/cdc/heartbeat_test
+- 参见 [Redis CDC 示例](../../../dt-tests/tests/redis_to_redis/cdc/7_0/heartbeat_test/task_config.ini)。
 ```
 [extractor]
 heartbeat_interval_secs=10
 heartbeat_key=5.ape_dts_heartbeat_key
 ```
+
+在[独立校验任务](../../../dt-tests/tests/redis_to_redis/check/key_filter_heartbeat_test/task_config.ini)中，可以通过 [Redis Key 过滤](../config.md#redis-key-过滤) 排除 `5.ape_dts_heartbeat_key`。
 
 # 心跳表
 

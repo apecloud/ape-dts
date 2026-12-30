@@ -53,7 +53,13 @@ impl DtFilter {
         options: &LegacyFilterConfig,
         db_type: &DbType,
     ) -> Result<()> {
-        let object_depth = ResourceKind::object_kind(db_type).and_then(|kind| kind.depth(db_type));
+        // Redis CDC still needs the original database selection after the RDB phase.
+        let keep_db_rules = matches!(db_type, DbType::Redis);
+        let object_depth = ResourceKind::object_kind(db_type)
+            .and_then(|kind| kind.depth(db_type))
+            .filter(|_| {
+                !keep_db_rules || !options.do_tbs.is_empty() || !options.ignore_tbs.is_empty()
+            });
         let mut object_includes = HashSet::new();
         for (index, &kind) in ResourceKind::levels(db_type).iter().enumerate() {
             let (include_key, include_value, exclude_key, exclude_value, table) =
@@ -65,7 +71,7 @@ impl DtFilter {
                         &options.ignore_schemas,
                         false,
                     )
-                } else if matches!(kind, ResourceKind::Table | ResourceKind::Collection) {
+                } else if index > 0 && Some(index) == object_depth {
                     (
                         "do_tbs",
                         &options.do_tbs,
@@ -85,10 +91,13 @@ impl DtFilter {
             if let Some(depth) = object_depth {
                 match index.cmp(&depth) {
                     Ordering::Less => {
-                        for id in resource_filter.include_set.drain() {
+                        for id in &resource_filter.include_set {
                             let mut segments = id.segments().to_vec();
                             segments.resize(depth + 1, WILDCARD.into());
                             object_includes.insert(RID::new(segments));
+                        }
+                        if !keep_db_rules {
+                            resource_filter.include_set.clear();
                         }
                     }
                     Ordering::Equal => resource_filter.include_set.extend(object_includes.drain()),
@@ -438,13 +447,40 @@ ignore_cmds=*,r#GET|SET#,`GET`,SET*,GET|SET"#,
     }
 
     #[test]
+    fn redis_legacy_database_filters_need_no_key_rules() {
+        let filter = load_filter(&ini("[filter]\ndo_dbs=*\nignore_dbs=2"), DbType::Redis).unwrap();
+        assert!(!filter.resource_filters().contains_key(&ResourceKind::Key));
+        assert!(!filter.filter(rid!("0", "key")).unwrap());
+        assert!(filter.filter(rid!("2", "key")).unwrap());
+    }
+
+    #[test]
+    fn redis_legacy_filters_select_databases_and_keys() {
+        let mut filter = load_filter(
+            &ini(
+                "[filter]\ndo_dbs=5\ndo_tbs=0.user*,5.counter\nignore_tbs=5.ape_dts_heartbeat_key",
+            ),
+            DbType::Redis,
+        )
+        .unwrap();
+        assert!(!filter.filter(rid!("0", "user:1")).unwrap());
+        assert!(filter.filter(rid!("0", "counter")).unwrap());
+        assert!(!filter.filter(rid!("5", "other")).unwrap());
+        assert!(filter.filter(rid!("5", "ape_dts_heartbeat_key")).unwrap());
+
+        filter.remove_resource_filter(ResourceKind::Key);
+        assert!(!filter.filter(rid!("5")).unwrap());
+        assert!(filter.filter(rid!("0")).unwrap());
+    }
+
+    #[test]
     fn unsupported_legacy_options_are_skipped_before_parsing_values() {
         for (engine, options, selected) in [
             (DbType::Mongo,
              "do_tbs=db.c\nignore_cols=json:invalid\nwhere_conditions=json:invalid",
              Some(rid!("db", "c"))),
             (DbType::Redis,
-             "do_dbs=0\ndo_tbs=r#[#\nignore_tbs=invalid\nignore_cols=json:invalid\nwhere_conditions=json:invalid",
+             "do_dbs=0\nignore_cols=json:invalid\nwhere_conditions=json:invalid",
              Some(rid!("0"))),
             (DbType::Kafka,
              "do_dbs=r#[#\nignore_dbs=r#[#\ndo_tbs=r#[#\nignore_tbs=r#[#\nignore_cols=json:invalid\nwhere_conditions=json:invalid",

@@ -260,6 +260,7 @@ where_conditions=json:[{"db":"db","tb":"t","condition":"legacy"}]"#,
         for (db_type, text) in [
             (DbType::Mysql, "[source.unknown]\ninclude=grant"),
             (DbType::Mongo, "[source.document]\ninclude=db.c"),
+            (DbType::Redis, "[source.key]\ninclude=heartbeat"),
         ] {
             let config = FilterConfig::from_ini(&ini(text)).unwrap();
             assert!(DtFilter::from_config(&config, db_type).is_err(), "{text}");
@@ -434,6 +435,7 @@ ignore_cmds=SET
                     ResourceKind::Column => "column",
                     ResourceKind::Collection => "collection",
                     ResourceKind::Topic => "topic",
+                    ResourceKind::Key => "key",
                 };
                 let mut segments: Vec<_> = ids
                     .last()
@@ -642,6 +644,12 @@ where_conditions=inventory.orders:"id > 100",`inventory`.`orders`:"discarded",in
                 "[source.db]\ninclude=0",
                 rid!("0"),
                 rid!("1"),
+            ),
+            (
+                DbType::Redis,
+                "[source.db]\ninclude=*\n[source.key]\nexclude=5.ape_dts_heartbeat_key",
+                rid!("0", "ape_dts_heartbeat_key"),
+                rid!("5", "ape_dts_heartbeat_key"),
             ),
             (
                 DbType::Kafka,

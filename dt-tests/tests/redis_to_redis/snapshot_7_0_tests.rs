@@ -13,6 +13,12 @@ mod test {
 
     #[tokio::test]
     #[serial]
+    async fn snapshot_key_filter_test() {
+        TestBase::run_redis_snapshot_test("redis_to_redis/snapshot/7_0/key_filter_test").await;
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn snapshot_multi_dbs_test() {
         TestBase::run_redis_snapshot_test("redis_to_redis/snapshot/7_0/multi_dbs_test").await;
     }

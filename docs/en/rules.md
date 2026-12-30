@@ -54,7 +54,7 @@ Separate levels in an object name with `.`, rules with `,`, and mappings with `s
 | PostgreSQL | `source.schema`, `source.table`, `source.column` | `inventory.orders`, `inventory.orders.id` |
 | SQL Server | `source.db`, `source.schema`, `source.table`, `source.column` | `market.inventory.orders`, `market.inventory.orders.id` |
 | MongoDB | `source.db`, `source.collection` | `inventory.orders` |
-| Redis | `source.db` | `0`, `1` |
+| Redis | `source.db`, [`source.key`](config.md#redis-key-filtering) | `0`, `1` / `0.user*` |
 
 For PostgreSQL, the URL selects the connection database and table paths start with the schema. SQL Server table paths contain database, schema and table. `[source.database]` is an alias of `[source.db]`; use one spelling. Resource types unsupported by the database are ignored.
 
@@ -256,7 +256,7 @@ route=market.inventory.orders:warehouse.sales.order_history
 route=market.inventory.orders.id:warehouse.sales.order_history.order_id
 ```
 
-Use `[source.collection]` for MongoDB collections, for example `route=inventory.orders:archive.order_history`. Use `[source.db]` for Redis database numbers, for example `include=0,2`.
+Use `[source.collection]` for MongoDB collections, for example `route=inventory.orders:archive.order_history`. Redis routes databases with `[source.db]`. Use `[source.key]` to filter keys, for example `exclude=5.ape_dts_heartbeat_key`.
 
 Forward routing allows multiple source databases/schemas to share a destination. Snapshot sink monitoring uses the routed destination table name when the source is ambiguous. Checking and Kafka dispatch still require accurate source names; configure complete, distinguishable table routes for these features. Ambiguous reverse routes return an error.
 

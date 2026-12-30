@@ -21,12 +21,14 @@ exclude=test_db_1.ape_dts_heartbeat
 
 ```
 
-- For Redis，refer to: dt-tests/tests/redis_to_redis/cdc/heartbeat_test
+- See the [Redis CDC example](../../../dt-tests/tests/redis_to_redis/cdc/7_0/heartbeat_test/task_config.ini).
 ```
 [extractor]
 heartbeat_interval_secs=10
 heartbeat_key=5.ape_dts_heartbeat_key
 ```
+
+In a [standalone check](../../../dt-tests/tests/redis_to_redis/check/key_filter_heartbeat_test/task_config.ini), use [Redis key filtering](../config.md#redis-key-filtering) to exclude `5.ape_dts_heartbeat_key` from the comparison.
 
 # Heartbeat table
 

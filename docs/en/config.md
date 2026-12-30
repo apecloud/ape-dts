@@ -335,6 +335,7 @@ Use these sections to select data, exclude objects, and map database, table, col
 | Section                                  | Purpose                                                            |
 | ---------------------------------------- | ------------------------------------------------------------------ |
 | `[source.db]`                            | MySQL-style databases, MongoDB databases or Redis database numbers |
+| `[source.key]`                           | Redis key filtering                                                |
 | `[source.schema]`                        | PostgreSQL schemas; `database.schema` for SQL Server               |
 | `[source.table]` / `[source.collection]` | Tables or MongoDB collections                                      |
 | `[source.column]`                        | Column selection, exclusion and name mapping                       |
@@ -361,6 +362,26 @@ This selects `inventory`, excludes tables starting with `tmp`, and writes to `ar
 `to_<kind>` defines a dispatch mapping that selects the destination resource receiving the data. `<kind>` is its resource type; `to_topic` is the Kafka topic case. Place dispatch mappings in the source resource section, such as `[source.table]`. `route` changes names carried by the data; dispatch selects the receiving location. See the [MySQL → Kafka → MySQL example](rules.md#topology-example-mysql--kafka--mysql) for the topology, producer/consumer configurations and final tables.
 
 See [filtering and routing](rules.md) for fields, precedence and database examples. Maintenance and migration of existing `[filter]` / `[router]` files are covered in [Legacy config](legacy_config.md).
+
+## Redis key filtering
+
+Key filters apply only while reading RDB data for snapshots, RDB file imports and standalone snapshot checks. Each rule uses `db.key` like MySQL’s `db.table`. To check all databases except for the [CDC heartbeat](cdc/heartbeat.md) in DB 5, use the following rules in the check task.
+
+```ini
+[source.db]
+include=*
+
+[source.key]
+exclude=5.ape_dts_heartbeat_key
+```
+
+This keeps keys with the same name in other databases. Redis Cluster appends a hash tag for each source master. Use `exclude=0.ape_dts_heartbeat_key{*}` for a heartbeat configured as `0.ape_dts_heartbeat_key`.
+
+- Use `include` and `exclude` in `[source.key]`. Specify the database in every pattern. Matching is case-sensitive. Quote literal keys containing punctuation such as `0."user:1"`. Use `0.r#user:.*#` to match the `user:` prefix in DB 0.
+- With only key exclusions, select databases using `[source.db].include`. For [legacy configurations](legacy_config.md#redis-key-filtering), use `[filter].do_tbs` and `ignore_tbs` without adding a `[source.*]` section.
+- For matching, the extractor encodes empty keys, invalid UTF-8 keys and keys starting with `hex:` as `hex:` followed by lowercase hexadecimal bytes. For example, `0."hex:ff00"` matches bytes `FF 00`. The original key bytes are preserved.
+
+In `snapshot_and_cdc`, set the database scope explicitly. CDC uses database and command filters only. A later write can recreate a key excluded from the snapshot.
 
 # [pipeline]
 

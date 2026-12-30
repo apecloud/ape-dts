@@ -318,6 +318,7 @@ Checker 处理/输出失败只记录日志，不让主 CDC 写入链路失败。
 | 配置段                                   | 用途                                             |
 | ---------------------------------------- | ------------------------------------------------ |
 | `[source.db]`                            | MySQL 等数据库、MongoDB 数据库或 Redis 库编号    |
+| `[source.key]`                           | Redis Key 过滤                                   |
 | `[source.schema]`                        | PostgreSQL schema；SQL Server 的 `数据库.schema` |
 | `[source.table]` / `[source.collection]` | 表或 MongoDB 集合                                |
 | `[source.column]`                        | 数据列的选择、排除和名称映射                     |
@@ -344,6 +345,26 @@ route=inventory.orders:archive.order_history
 `to_<kind>` 表示分发映射，决定数据发送到目标端的哪个资源；`<kind>` 是接收资源的类型，`to_topic` 是分发到 Kafka topic 的特例。分发映射放在源资源对应的配置段下，例如 `[source.table]`。`route` 修改数据中的资源名称，分发映射选择接收位置。完整的 MySQL → Kafka → MySQL 拓扑、生产/消费任务配置及落表结果见[分发示例](rules.md#拓扑示例mysql--kafka--mysql)。
 
 完整字段、匹配优先级和各数据库用例见[过滤与路由配置](rules.md)。已有 `[filter]` / `[router]` 文件的维护与迁移见 [Legacy config](legacy_config.md)。
+
+## Redis Key 过滤
+
+Key 过滤仅在读取 RDB 时生效，适用于 Redis 快照迁移、RDB 文件导入和独立快照校验。规则写成 `db.key`，与 MySQL 的 `db.table` 一致。要校验所有库并跳过 5 号库中的 [CDC 心跳](cdc/heartbeat.md)，在校验任务中配置以下规则。
+
+```ini
+[source.db]
+include=*
+
+[source.key]
+exclude=5.ape_dts_heartbeat_key
+```
+
+其他库中的同名 Key 仍会参与校验。Redis Cluster 会为每个源端主节点的心跳 Key 追加哈希标签。若心跳配置为 `0.ape_dts_heartbeat_key`，使用 `exclude=0.ape_dts_heartbeat_key{*}`。
+
+- `[source.key]` 使用 `include` 和 `exclude`，每条规则都需要库前缀，匹配区分大小写。精确匹配含冒号、点号或逗号的 Key 时加双引号，例如 `0."user:1"`。匹配 0 号库的 `user:` 前缀可用 `0.r#user:.*#`。
+- 仅排除部分 Key 时，用 `[source.db].include` 选择库。[旧版配置](legacy_config.md#redis-key-过滤)可以直接使用 `[filter]` 下的 `do_tbs` 和 `ignore_tbs`，无需添加 `[source.*]`。
+- 空 Key、非 UTF-8 Key 和以 `hex:` 开头的 Key 在匹配时由抽取端转成 `hex:` 加原始字节的小写十六进制表示。例如 `0."hex:ff00"` 匹配字节 `FF 00`。原始 Key 字节保持不变。
+
+使用 `snapshot_and_cdc` 时，请显式指定需要同步的库。CDC 阶段只按库和命令过滤。快照阶段排除的 Key 仍可能被后续增量写入目标端。
 
 # [pipeline]
 

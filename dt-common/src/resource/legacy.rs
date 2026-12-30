@@ -23,13 +23,9 @@ impl ResourceConfigParser {
         if matches!(db_type, DbType::Mssql) && path.len() == 2 {
             path.insert(1, MSSQL_DEFAULT_SCHEMA.into());
         }
-        let kind = if matches!(db_type, DbType::Mongo) {
-            ResourceKind::Collection
-        } else {
-            ResourceKind::Table
-        };
-        let depth = kind
-            .depth(db_type)
+        let depth = ResourceKind::object_kind(db_type)
+            .and_then(|kind| kind.depth(db_type))
+            .filter(|&depth| depth > 0)
             .context("engine does not support table/collection configuration")?;
         ensure!(
             path.len() == depth + 1,
