@@ -131,7 +131,7 @@ impl DtRouter {
         let levels = ResourceKind::levels(src);
         let scope_depth = levels
             .iter()
-            .take_while(|&&kind| !matches!(kind, ResourceKind::Column | ResourceKind::Key))
+            .take_while(|&&kind| kind != ResourceKind::Column)
             .count();
         let mut maps = HashMap::<ResourceKind, HashMap<RID, RID>>::new();
         for ((source, descendants), target) in rules {

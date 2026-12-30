@@ -342,7 +342,7 @@ route=inventory.orders:archive.order_history
 
 ## Redis Key 过滤
 
-Redis 快照迁移、CDC 和独立快照校验都可以用 `[source.key]` 过滤 Key。规则写成 `db.key`，与 MySQL 的 `db.table` 一致。要校验所有库并跳过 5 号库中的 [CDC 心跳](cdc/heartbeat.md)，在校验任务中配置以下规则。
+Key 过滤仅在读取 RDB 时生效，适用于 Redis 快照迁移、RDB 文件导入和独立快照校验。规则写成 `db.key`，与 MySQL 的 `db.table` 一致。要校验所有库并跳过 5 号库中的 [CDC 心跳](cdc/heartbeat.md)，在校验任务中配置以下规则。
 
 ```ini
 [source.db]
@@ -354,10 +354,11 @@ exclude=5.ape_dts_heartbeat_key
 
 其他库中的同名 Key 仍会参与校验。Redis Cluster 会为每个源端主节点的心跳 Key 追加哈希标签。若心跳配置为 `0.ape_dts_heartbeat_key`，使用 `exclude=0.ape_dts_heartbeat_key{*}`。
 
-- `[source.key]` 只支持 `include` 和 `exclude`，每条规则都需要库前缀，匹配区分大小写。精确匹配含冒号、点号或逗号的 Key 时加双引号，例如 `0."user:1"`。匹配 0 号库的 `user:` 前缀可用 `0.r#user:.*#`。
-- 启用任意 `[source.*]` 后，旧版对象过滤和路由规则失效。请将库选择和路由迁移到 `[source.db]`。如果 Key 规则只有 `exclude`，需用 `[source.db].include` 指定库范围。
+- `[source.key]` 使用 `include` 和 `exclude`，每条规则都需要库前缀，匹配区分大小写。精确匹配含冒号、点号或逗号的 Key 时加双引号，例如 `0."user:1"`。匹配 0 号库的 `user:` 前缀可用 `0.r#user:.*#`。
+- 仅排除部分 Key 时，用 `[source.db].include` 选择库。[旧版配置](legacy_config.md#redis-key-过滤)可以直接使用 `[filter]` 下的 `do_tbs` 和 `ignore_tbs`，无需添加 `[source.*]`。
 - 空 Key、非 UTF-8 Key 和以 `hex:` 开头的 Key 在匹配时由抽取端转成 `hex:` 加原始字节的小写十六进制表示。例如 `0."hex:ff00"` 匹配字节 `FF 00`。原始 Key 字节保持不变。
-- 启用 Key 过滤后，CDC 遇到 `MSET a 1 b 2`、`RENAME a b` 等多 Key 命令会记录错误并停止任务，即使所有 Key 都匹配。遇到 `FLUSHDB`、`EVAL` 等无法确定所涉及 Key 的命令也会停止。仅按库过滤的任务保持原有行为。
+
+使用 `snapshot_and_cdc` 时，请显式指定需要同步的库。CDC 阶段只按库和命令过滤。快照阶段排除的 Key 仍可能被后续增量写入目标端。
 
 # [pipeline]
 

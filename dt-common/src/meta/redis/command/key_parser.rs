@@ -40,22 +40,18 @@ impl KeyParser {
 
     pub fn parse_key_from_argv(
         &self,
-        argv: &[Vec<u8>],
-    ) -> anyhow::Result<(String, String, Vec<usize>)> {
+        argv: &[String],
+    ) -> anyhow::Result<(String, String, Vec<String>, Vec<usize>)> {
         // refer: https://github.com/tair-opensource/RedisShake/blob/v4/internal/commands/keys.go
-        let name = argv
+        let mut cmd_name = argv
             .first()
-            .or_dt_error(DtError::RedisCmdError("empty Redis command".to_string()))?;
-        let mut cmd_name = std::str::from_utf8(name)?.to_ascii_uppercase();
+            .or_dt_error(DtError::RedisCmdError("empty Redis command".to_string()))?
+            .to_uppercase();
         if self.container_cmds.contains(&cmd_name) {
             let subcommand = argv.get(1).or_dt_error(DtError::RedisCmdError(format!(
                 "missing subcommand for command: {cmd_name}"
             )))?;
-            cmd_name = format!(
-                "{}-{}",
-                cmd_name,
-                std::str::from_utf8(subcommand)?.to_ascii_uppercase()
-            );
+            cmd_name = format!("{}-{}", cmd_name, subcommand.to_uppercase());
         }
 
         let cmd = match self.cmd_metas.get(&cmd_name) {
@@ -70,16 +66,8 @@ impl KeyParser {
         let arg_cout = argv.len() as i32;
         let group = cmd.group.clone();
 
+        let mut keys = vec![];
         let mut keys_indexes = vec![];
-        let mut push_key = |idx: i32| -> anyhow::Result<()> {
-            if idx as usize >= argv.len() {
-                bail!(DtError::RedisCmdError(format!(
-                    "key index {idx} is out of range for command: {cmd_name}"
-                )));
-            }
-            keys_indexes.push(idx as usize);
-            Ok(())
-        };
         for spec in &cmd.key_spec {
             let begin: i32;
             match spec.begin_search_type.as_str() {
@@ -106,9 +94,7 @@ impl KeyParser {
                                 "keyword not found: {cmd_name}"
                             )))
                         }
-                        if argv[idx as usize]
-                            .eq_ignore_ascii_case(spec.begin_search_keyword.as_bytes())
-                        {
+                        if argv[idx as usize].to_uppercase() == spec.begin_search_keyword {
                             begin = idx + 1;
                             break;
                         }
@@ -146,7 +132,13 @@ impl KeyParser {
                     // keystep: the number of arguments that should be skipped,
                     // after finding a key, to find the next one.
                     for idx in (begin..=last_key_idx).step_by(spec.find_keys_range_key_step) {
-                        push_key(idx)?;
+                        let key =
+                            argv.get(idx as usize)
+                                .or_dt_error(DtError::RedisCmdError(format!(
+                                    "key index {idx} is out of range for command: {cmd_name}"
+                                )))?;
+                        keys.push(key.clone());
+                        keys_indexes.push(idx as usize + 1);
                         limit_count -= 1;
                         if limit_count <= 0 {
                             break;
@@ -164,18 +156,22 @@ impl KeyParser {
                         ))}
                     }
 
-                    let key_count = std::str::from_utf8(&argv[keynum_idx as usize])?
-                        .parse::<usize>()
-                        .context(DtError::RedisCmdError(format!(
-                            "invalid key count for command {cmd_name}"
-                        )))?;
+                    let key_count = argv[keynum_idx as usize].parse::<usize>().context(
+                        DtError::RedisCmdError(format!("invalid key count for command {cmd_name}")),
+                    )?;
                     // firstkey: the index, relative to begin_search, of the first key.
                     // This is usually the next argument after keynumidx, and its value, in this case, is greater by one.
                     for idx in (begin + spec.find_keys_keynum_first_key..)
                         .step_by(spec.find_keys_keynum_key_step)
                         .take(key_count)
                     {
-                        push_key(idx)?;
+                        let key =
+                            argv.get(idx as usize)
+                                .or_dt_error(DtError::RedisCmdError(format!(
+                                    "key index {idx} is out of range for command: {cmd_name}"
+                                )))?;
+                        keys.push(key.clone());
+                        keys_indexes.push(idx as usize + 1);
                     }
                 }
 
@@ -188,7 +184,7 @@ impl KeyParser {
             }
         }
 
-        Ok((cmd_name, group, keys_indexes))
+        Ok((cmd_name, group, keys, keys_indexes))
     }
 
     pub fn calc_slot(key_bytes: &[u8]) -> u16 {
@@ -248,7 +244,6 @@ mod tests {
     use std::vec;
 
     use super::*;
-    use crate::meta::redis::redis_object::RedisCmd;
 
     #[test]
     fn test_calc_slot() {
@@ -277,13 +272,11 @@ mod tests {
         let key_parser = KeyParser::new().unwrap();
 
         for i in 0..cmds.len() {
-            let mut cmd = RedisCmd::from_str_args(&cmds[i].split(' ').collect::<Vec<_>>());
-            cmd.parse_keys(&key_parser).unwrap();
-            assert_eq!(cmd.name, expected_cmd_names[i]);
-            let keys: Vec<_> = cmd
-                .keys()
-                .map(|k| std::str::from_utf8(k).unwrap())
-                .collect();
+            let argv: Vec<String> = cmds[i].split(" ").map(|arg| arg.to_string()).collect();
+            let (cmd_name, _group, keys, _key_indexes) =
+                key_parser.parse_key_from_argv(&argv).unwrap();
+
+            assert_eq!(cmd_name, expected_cmd_names[i].to_string());
             assert_eq!(keys, expected_keys_vec[i]);
         }
     }
@@ -309,14 +302,17 @@ mod tests {
 
         let key_parser = KeyParser::new().unwrap();
         for i in 0..cmd_argv_vec.len() {
-            let mut cmd = RedisCmd::from_str_args(&cmd_argv_vec[i]);
-            cmd.parse_keys(&key_parser).unwrap();
-            assert_eq!(cmd.name, expected_cmd_names[i]);
-            let keys: Vec<_> = cmd
-                .keys()
-                .map(|k| std::str::from_utf8(k).unwrap())
+            let argv: Vec<String> = cmd_argv_vec[i].iter().map(|arg| arg.to_string()).collect();
+            let (cmd_name, _group, keys, _key_indexes) =
+                key_parser.parse_key_from_argv(&argv).unwrap();
+
+            let expected_keys: Vec<String> = expected_keys_vec[i]
+                .iter()
+                .map(|key| key.to_string())
                 .collect();
-            assert_eq!(keys, expected_keys_vec[i]);
+
+            assert_eq!(cmd_name, expected_cmd_names[i].to_string());
+            assert_eq!(keys, expected_keys);
         }
     }
 

@@ -358,7 +358,7 @@ See [filtering and routing](rules.md) for fields, precedence and database exampl
 
 ## Redis key filtering
 
-Snapshots, CDC and standalone snapshot checks use `[source.key]` with the same `db.key` syntax as MySQL's `db.table`. To check all databases except for the [CDC heartbeat](cdc/heartbeat.md) in DB 5, use the following rules in the check task.
+Key filters apply only while reading RDB data for snapshots, RDB file imports and standalone snapshot checks. Each rule uses `db.key` like MySQL’s `db.table`. To check all databases except for the [CDC heartbeat](cdc/heartbeat.md) in DB 5, use the following rules in the check task.
 
 ```ini
 [source.db]
@@ -370,10 +370,11 @@ exclude=5.ape_dts_heartbeat_key
 
 This keeps keys with the same name in other databases. Redis Cluster appends a hash tag for each source master. Use `exclude=0.ape_dts_heartbeat_key{*}` for a heartbeat configured as `0.ape_dts_heartbeat_key`.
 
-- `[source.key]` accepts only `include` and `exclude`. Specify the database in every pattern. Matching is case-sensitive. Quote literal keys containing punctuation such as `0."user:1"`. Use `0.r#user:.*#` to match the `user:` prefix in DB 0.
-- Any `[source.*]` section disables legacy object rules. Move database selection and routing to `[source.db]`. When using only key exclusions, select the databases with `[source.db].include`.
+- Use `include` and `exclude` in `[source.key]`. Specify the database in every pattern. Matching is case-sensitive. Quote literal keys containing punctuation such as `0."user:1"`. Use `0.r#user:.*#` to match the `user:` prefix in DB 0.
+- With only key exclusions, select databases using `[source.db].include`. For [legacy configurations](legacy_config.md#redis-key-filtering), use `[filter].do_tbs` and `ignore_tbs` without adding a `[source.*]` section.
 - For matching, the extractor encodes empty keys, invalid UTF-8 keys and keys starting with `hex:` as `hex:` followed by lowercase hexadecimal bytes. For example, `0."hex:ff00"` matches bytes `FF 00`. The original key bytes are preserved.
-- With key filtering enabled, CDC logs an error and stops on multi-key commands such as `MSET a 1 b 2` or `RENAME a b`, even if all keys match. Commands whose keys cannot be determined, such as `FLUSHDB` and `EVAL`, also stop the task. Database-only filters retain their existing behavior.
+
+In `snapshot_and_cdc`, set the database scope explicitly. CDC uses database and command filters only. A later write can recreate a key excluded from the snapshot.
 
 # [pipeline]
 

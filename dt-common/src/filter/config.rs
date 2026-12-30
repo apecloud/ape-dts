@@ -44,10 +44,6 @@ impl DtFilter {
             resource_filter.validate(depth + 1, &filter.matcher)?;
             filter.set_resource_filter(kind, resource_filter)?;
             if let Some(value) = &base.where_conditions {
-                ensure!(
-                    kind != ResourceKind::Key,
-                    "[source.key] only accepts include and exclude"
-                );
                 let conditions = Self::parse_where_conditions(value, kind, &db_type)
                     .with_context(|| format!("{kind:?}.where_conditions"))?;
                 filter.set_where_conditions(conditions);
@@ -265,11 +261,6 @@ where_conditions=json:[{"db":"db","tb":"t","condition":"legacy"}]"#,
             (DbType::Mysql, "[source.unknown]\ninclude=grant"),
             (DbType::Mongo, "[source.document]\ninclude=db.c"),
             (DbType::Redis, "[source.key]\ninclude=heartbeat"),
-            (
-                DbType::Redis,
-                r#"[source.key]
-where_conditions=0.heartbeat:"id > 0""#,
-            ),
         ] {
             let config = FilterConfig::from_ini(&ini(text)).unwrap();
             assert!(DtFilter::from_config(&config, db_type).is_err(), "{text}");
@@ -444,7 +435,7 @@ ignore_cmds=SET
                     ResourceKind::Column => "column",
                     ResourceKind::Collection => "collection",
                     ResourceKind::Topic => "topic",
-                    ResourceKind::Key => continue,
+                    ResourceKind::Key => "key",
                 };
                 let mut segments: Vec<_> = ids
                     .last()

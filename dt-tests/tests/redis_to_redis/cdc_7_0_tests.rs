@@ -2,10 +2,7 @@
 mod test {
     use serial_test::serial;
 
-    use crate::test_runner::{
-        redis_cycle_test_runner::RedisCycleTestRunner, redis_test_runner::RedisTestRunner,
-        test_base::TestBase,
-    };
+    use crate::test_runner::{redis_cycle_test_runner::RedisCycleTestRunner, test_base::TestBase};
 
     #[tokio::test]
     #[serial]
@@ -51,23 +48,19 @@ mod test {
     #[tokio::test]
     #[serial]
     async fn cdc_key_filter_mixed_keys_test() {
-        RedisTestRunner::new_default("redis_to_redis/cdc/7_0/key_filter_mixed_keys_test")
-            .await
-            .unwrap()
-            .run_cdc_error_test("MSET has multiple keys in DB 0")
-            .await
-            .unwrap();
+        TestBase::run_redis_cdc_test(
+            "redis_to_redis/cdc/7_0/key_filter_mixed_keys_test",
+            2000,
+            3000,
+        )
+        .await;
     }
 
     #[tokio::test]
     #[serial]
     async fn cdc_key_filter_flushdb_test() {
-        RedisTestRunner::new_default("redis_to_redis/cdc/7_0/key_filter_flushdb_test")
-            .await
-            .unwrap()
-            .run_cdc_error_test("FLUSHDB has no keys for [source.key]")
-            .await
-            .unwrap();
+        TestBase::run_redis_cdc_test("redis_to_redis/cdc/7_0/key_filter_flushdb_test", 2000, 3000)
+            .await;
     }
 
     #[tokio::test]

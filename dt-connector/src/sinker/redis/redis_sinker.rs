@@ -337,9 +337,13 @@ impl RedisSinker {
         };
         // The marker must hash to the same slot as the command in MULTI.
         let hash_tag = if let Some(node) = &self.cluster_node {
-            cmd.parse_keys(&self.key_parser)?;
-            let hash_tag = match cmd.keys().next() {
-                Some(key) => node.slot_hash_tag_map.get(&KeyParser::calc_slot(key)),
+            if cmd.keys.is_empty() {
+                cmd.parse_keys(&self.key_parser)?;
+            }
+            let hash_tag = match cmd.keys.first() {
+                Some(key) => node
+                    .slot_hash_tag_map
+                    .get(&KeyParser::calc_slot(key.as_bytes())),
                 None => node.slot_hash_tag_map.values().next(),
             };
             Some(

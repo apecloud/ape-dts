@@ -158,6 +158,11 @@ impl DtFilter {
         Ok(())
     }
 
+    pub fn remove_resource_filter(&mut self, kind: ResourceKind) {
+        self.resource_filters.remove(&kind);
+        self.cache.clear();
+    }
+
     pub fn add_include(&mut self, pattern: impl Into<RID>) -> Result<()> {
         let id: RID = pattern.into();
         let Some(kind) = ResourceKind::from_rid(&self.db_type, &id) else {

@@ -1,10 +1,8 @@
 RPUSH user:list c
 INCR counter
-SET item:1 new
-SET item:2 second
-SET other 2
-SET user:tmp:1 skip
-HSET user:tmp:hash field value
-SET user:created ok
+MSET item:1 new other second
+RENAME other item:2
+SET user:tmp:1 ok
+RENAME user:tmp:1 user:created
 SELECT 1
 SET user:db1-cdc skip

@@ -1,6 +1,4 @@
-use std::time::Duration;
-
-use anyhow::{bail, Context};
+use anyhow::bail;
 use dt_common::rid;
 use dt_common::router::DtRouter;
 use dt_common::{
@@ -13,6 +11,7 @@ use dt_common::{
     },
     error::{DtError, DtErrorContextExt, Stage},
     filter::DtFilter,
+    resource::ResourceKind,
     utils::{
         redis_util::RedisUtil,
         sql_util::{CharEscapePair, InnerEscapeMode, SqlUtil},
@@ -20,7 +19,6 @@ use dt_common::{
     },
 };
 use redis::Value;
-use tokio::time::timeout;
 
 use super::{
     base_test_runner::{BaseTestRunner, SqlLoadStrategy},
@@ -81,6 +79,10 @@ impl RedisTestRunner {
 
         let config = TaskConfig::new(&base.task_config_file).unwrap();
         let router = config.build_router()?;
+        let mut filter = DtFilter::from_config(&config.filter, DbType::Redis)?;
+        if matches!(config.extractor, ExtractorConfig::RedisCdc { .. }) {
+            filter.remove_resource_filter(ResourceKind::Key);
+        }
 
         let src_conn = match config.extractor {
             ExtractorConfig::RedisSnapshot {
@@ -125,7 +127,6 @@ impl RedisTestRunner {
         };
 
         let redis_util = RedisTestUtil::new(escape_pairs);
-        let filter = DtFilter::from_config(&config.filter, DbType::Redis)?;
         Ok(Self {
             base,
             src_conn,
@@ -177,41 +178,6 @@ impl RedisTestRunner {
         self.compare_all_data()?;
 
         self.base.abort_task(&task).await
-    }
-
-    pub async fn run_cdc_error_test(&mut self, expected: &str) -> anyhow::Result<()> {
-        self.execute_prepare_sqls()?;
-        let file = self.base.task_config_file.clone();
-        // Keep the task Result so a panic or a timeout cannot satisfy the expected failure.
-        let task = BaseTestRunner::start_task_with_config_file(&file);
-        let writes = async {
-            loop {
-                let info: String = redis::cmd("INFO")
-                    .arg("replication")
-                    .query(self.src_conn.get_default_conn())?;
-                if info
-                    .lines()
-                    .any(|line| line.starts_with("slave") && line.contains("state=online"))
-                {
-                    break;
-                }
-                TimeUtil::sleep_millis(50).await;
-            }
-            self.execute_test_sqls()
-        };
-        let (result, writes) = timeout(Duration::from_secs(20), async {
-            tokio::join!(task, writes)
-        })
-        .await
-        .context("timed out waiting for Redis CDC failure")?;
-        writes?;
-        let error = result.expect_err("Redis CDC must reject the command");
-        assert!(
-            format!("{error:#}").contains(expected),
-            "expected {expected}, got {error:#}"
-        );
-        self.execute_target_test_sqls();
-        Ok(())
     }
 
     pub async fn run_heartbeat_test(

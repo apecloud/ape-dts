@@ -20,10 +20,6 @@ impl DtRouter {
         let mut bases = Vec::new();
         for (name, base) in sections {
             if let Some(kind) = ResourceKind::from_section(name, &src)? {
-                ensure!(
-                    kind != ResourceKind::Key || (base.route.is_none() && base.to.is_empty()),
-                    "[source.key] only accepts include and exclude"
-                );
                 bases.push((kind, base));
             }
         }
@@ -531,12 +527,6 @@ db_map=json:[{"from":["a"],"to":["b"]}]"#,
     #[test]
     fn configured_routes_require_compatible_resource_layouts() {
         for (src, dst, text) in [
-            (DbType::Redis, DbType::Redis, "[source.key]\nroute=0.a:0.b"),
-            (
-                DbType::Redis,
-                DbType::Kafka,
-                "[source.key]\nto_topic=0.a:events",
-            ),
             (DbType::Mssql, DbType::Pg, "[source.db]\nroute=db:schema"),
             (
                 DbType::Pg,

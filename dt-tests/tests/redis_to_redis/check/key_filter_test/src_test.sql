@@ -8,3 +8,6 @@ EVAL "redis.call('SET', 'bin:' .. string.char(255), 'hit'); redis.call('SET', 'b
 SELECT 1
 SET user:db1 skip
 SELECT 0
+SELECT 5
+SET ape_dts_heartbeat_key source-only
+SELECT 0
